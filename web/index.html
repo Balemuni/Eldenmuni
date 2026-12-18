@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Eldenmuni</title>
+<link rel="icon" href="favicon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="loading" style="display:flex"><img src="logo.png" alt=""><div class="brand">Eldenmuni</div>
+  <div class="sub">First start: reading map, graces and items from your game (about 1–2 minutes, only once)</div>
+  <div id="lstep">Starting…</div></div>
+<div id="app">
+  <main id="mapwrap">
+    <canvas id="map"></canvas>
+    <div id="topbar">
+      <div id="masters" class="seg"></div>
+      <div class="seg" id="layers">
+        <button data-layer="graces" title="Sites of Grace"><img src="sprites/MENU_MAP_01_Bonfire.png" alt="">Graces</button>
+        <button data-layer="points" title="Places and dungeons"><img src="sprites/MENU_MAP_13.png" alt="">Places</button>
+        <button data-layer="items" title="Items"><span class="dot item"></span>Items</button>
+        <button data-layer="bosses" title="Bosses"><img src="sprites/MENU_MAP_Enemy_00.png" alt="">Bosses</button>
+        <button data-layer="notes" title="Your own notes (right-click on the map)"><img src="sprites/MENU_MAP_memo_26.png" alt="">Notes</button>
+      </div>
+      <div class="seg" id="views">
+        <button data-view="all" title="Everything – done things greyed out with a check mark (V cycles)">All</button>
+        <button data-view="open" title="Only what is still missing: undiscovered graces, living bosses, items still lying around">Open</button>
+        <button data-view="done" title="Only what is done: discovered, defeated, picked up">Done</button>
+      </div>
+      <div class="seg" id="opts">
+        <button data-opt="reveal" title="Whole map instead of only the map fragments you found">Full map</button>
+        <button data-opt="trail" title="Path of you and your co-op partner">Trail</button>
+        <button data-opt="follow" title="Map follows you (F) – click a partner to follow them">Follow</button>
+      </div>
+      <input id="search" type="search" placeholder="Search… (grace, item, boss)" autocomplete="off">
+      <div id="results"></div>
+    </div>
+    <div id="tooltip"></div>
+    <div id="popup"></div>
+    <div id="bosscard"></div>
+    <div id="statusbar"><span id="conn">Starting…</span><span id="coords"></span><span id="next"></span></div>
+  </main>
+  <aside id="side">
+    <header id="brand"><img src="logo.png" alt=""><span>Eldenmuni</span></header>
+    <nav id="tabs">
+      <button data-tab="status" class="on">Status</button><button data-tab="inv">Inventory</button><button data-tab="coop">Co-op</button><button data-tab="prog">Progress</button>
+    </nav>
+    <div class="tab on" id="tab-status">
+      <section id="char">
+        <div class="name" id="cname">–</div>
+        <div class="lvrow"><div><span class="lbl">Level</span><span id="clevel">–</span></div>
+          <div><span class="lbl">Runes</span><span id="crunes">–</span></div>
+          <div><span class="lbl">Next level</span><span id="cnext">–</span></div></div>
+        <div class="bar hp"><i id="bhp"></i><span id="thp"></span></div>
+        <div class="bar fp"><i id="bfp"></i><span id="tfp"></span></div>
+        <div class="bar st"><i id="bst"></i><span id="tst"></span></div>
+        <div id="flasks"></div>
+        <div id="stain"></div>
+        <div id="attrs"></div>
+      </section>
+      <section id="equip">
+        <h3>Equipment</h3>
+        <div class="eqgroup"><div class="lbl">Right hand</div><div class="slots" id="eqR"></div></div>
+        <div class="eqgroup"><div class="lbl">Left hand</div><div class="slots" id="eqL"></div></div>
+        <div class="eqgroup"><div class="lbl">Arrows / Bolts</div><div class="slots" id="eqA"></div></div>
+        <div class="eqgroup"><div class="lbl">Armor</div><div class="slots" id="eqP"></div></div>
+        <div class="eqgroup"><div class="lbl">Talismans</div><div class="slots" id="eqT"></div></div>
+        <div id="eqname"></div>
+      </section>
+      <section id="partysec">
+        <h3>Co-op</h3>
+        <div id="plist"></div>
+      </section>
+    </div>
+    <div class="tab" id="tab-inv">
+      <input id="invq" type="search" placeholder="Search inventory…" autocomplete="off">
+      <div id="invcats"></div>
+      <div id="invname"></div>
+      <div id="invgrid"></div>
+    </div>
+    <div class="tab" id="tab-coop"><div id="coopcards"></div></div>
+    <div class="tab" id="tab-prog"><div id="prog"></div>
+      <h3>Still open near you <small>(1 km)</small></h3><div id="nearby"></div></div>
+  </aside>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

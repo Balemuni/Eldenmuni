@@ -1,0 +1,947 @@
+"use strict";
+const report = (msg) => { try { fetch("/api/log", { method: "POST", body: String(msg).slice(0, 3000) }); } catch (e) { /* server gone */ } };
+window.addEventListener("error", (e) => report(`${e.message} @ ${e.filename}:${e.lineno}`));
+window.addEventListener("unhandledrejection", (e) => report("promise: " + (e.reason && (e.reason.stack || e.reason))));
+function fatal(msg) { // never hang silently: show the reason on the start screen
+  $("loading").style.display = "flex"; $("lstep").className = "bad"; $("lstep").textContent = msg;
+}
+// Eldenmuni: map + status, synced live from the running game via /api/state.
+
+const MAP_PX = 10496;
+const MASTER_NAMES = { M00: "The Lands Between", M01: "Underground", M10: "Realm of Shadow" };
+const CAT_COLOR = { 1: "#e8d49a", 2: "#d9893f", 3: "#8fb4d9", 4: "#c77fd6", 5: "#7fd6b4" };
+const ALL = 0xFFFFFFFF;
+const ICON_ALIAS = { 3: "Church", 15: "Ungro" }; // map icon ids whose sprite has a name instead of a number
+
+const cv = document.getElementById("map");
+const ctx = cv.getContext("2d");
+const $ = (id) => document.getElementById(id);
+
+const ui = Object.assign({
+  master: "M00", layers: { graces: true, points: true, items: true, bosses: true, notes: true },
+  view: "all", reveal: false, follow: true, cx: 5200, cy: 5200, scale: 0.12, followName: null, trail: true,
+  tab: "status", invCat: "all",
+}, JSON.parse(localStorage.getItem("erc-ui") || "{}"));
+const trails = new Map(); // name -> [[m, x, y], ...] recent path
+const saveUi = () => localStorage.setItem("erc-ui", JSON.stringify(ui));
+let notes = JSON.parse(localStorage.getItem("erc-notes") || "[]");
+
+let markers = null, names = null, meta = null, tips = {};
+let live = { connected: false, players: null, stats: null, owned: {} };
+let flagSet = new Set(), flagsT = 0, inventory = [], deaths = { stain: null, partners: {} };
+let dirty = true, selected = null;
+
+// ---------------------------------------------------------------- sprites / images
+const imgCache = new Map();
+function img(src) {
+  let e = imgCache.get(src);
+  if (!e) {
+    e = new Image();
+    e.onload = () => { dirty = true; };
+    e.onerror = () => { e.bad = true; };
+    e.src = src;
+    imgCache.set(src, e);
+    if (imgCache.size > 1500) { // drop oldest tiles
+      for (const k of imgCache.keys()) { if (k.startsWith("/pyr/")) { imgCache.delete(k); break; } }
+    }
+  }
+  return e;
+}
+const ready = (i) => i && i.complete && !i.bad && i.naturalWidth > 0;
+const sprite = (n) => img("sprites/" + n + ".png");
+
+// ---------------------------------------------------------------- data
+async function boot() {
+  let waited = false;
+  for (;;) {
+    try {
+      const s = await (await fetch("/api/state", { signal: AbortSignal.timeout(15000) })).json();
+      if (s.setup && s.setup.ready) break;
+      waited = true;
+      $("loading").style.display = "flex";
+      $("lstep").textContent = (s.setup && s.setup.step) || "Starting…";
+      $("lstep").className = s.setup && s.setup.error ? "bad" : "";
+    } catch (e) {
+      fatal(e.name === "TimeoutError"
+        ? "The Eldenmuni server does not answer. Close Eldenmuni.exe, end every “Python” process in Task Manager and start it again."
+        : "Waiting for the Eldenmuni server… (" + e.message + ")");
+      report("boot: " + e.message);
+    }
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  if (waited) { location.reload(); return; } // first start: reload so every icon is there
+  $("loading").style.display = "none";
+  load().catch((e) => { fatal("Loading failed: " + e.message); report("load: " + (e.stack || e)); });
+}
+async function load() {
+  [markers, names, meta] = await Promise.all(
+    ["data/markers.json", "data/names.json", "data/meta.json"].map((u) => fetch(u).then((r) => r.json())));
+  tips = await fetch("bosstips.json").then((r) => r.json()).catch(() => ({}));
+  for (const k of ["graces", "points", "items", "bosses", "labels"]) for (const m of markers[k]) m.kind = k;
+  buildMasters();
+  buildToggles();
+  dirty = true;
+  poll();
+  requestAnimationFrame(frame);
+}
+
+function buildMasters() {
+  const box = $("masters");
+  box.innerHTML = "";
+  for (const m of ["M00", "M01", "M10"]) {
+    if (m === "M10" && !meta.dlc) continue;
+    const b = document.createElement("button");
+    b.textContent = MASTER_NAMES[m];
+    b.onclick = () => { setMaster(m); ui.follow = false; syncToggles(); };
+    b.dataset.master = m;
+    box.appendChild(b);
+  }
+  syncToggles();
+}
+function setMaster(m) { if (ui.master !== m) { ui.master = m; dirty = true; syncToggles(); saveUi(); } }
+
+function buildToggles() {
+  document.querySelectorAll("[data-layer]").forEach((b) => b.onclick = () => {
+    ui.layers[b.dataset.layer] = !ui.layers[b.dataset.layer]; syncToggles(); dirty = true; saveUi();
+  });
+  document.querySelectorAll("[data-opt]").forEach((b) => b.onclick = () => {
+    ui[b.dataset.opt] = !ui[b.dataset.opt]; syncToggles(); dirty = true; saveUi();
+  });
+  document.querySelectorAll("[data-view]").forEach((b) => b.onclick = () => {
+    ui.view = b.dataset.view; syncToggles(); updateNext(); dirty = true; saveUi();
+  });
+}
+function syncToggles() {
+  document.querySelectorAll("[data-layer]").forEach((b) => b.classList.toggle("on", !!ui.layers[b.dataset.layer]));
+  document.querySelectorAll("[data-opt]").forEach((b) => b.classList.toggle("on", !!ui[b.dataset.opt]));
+  document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === ui.view));
+  document.querySelectorAll("[data-master]").forEach((b) => b.classList.toggle("on", b.dataset.master === ui.master));
+}
+
+// ---------------------------------------------------------------- live polling
+async function poll() {
+  try {
+    const r = await fetch("/api/state", { headers: { "X-Flags-Since": String(flagsT) } });
+    const s = await r.json();
+    if (s.flags) { flagSet = new Set(s.flags); flagsT = s.flagsT; updateProgress(); }
+    if (s.inventory) { inventory = s.inventory; renderInventory(); updateFlasks(); }
+    if (s.deaths) { deaths = s.deaths; updateStain(); }
+    updateBossCard(s.bossesLive || []);
+    live = s;
+    if (s.stats) updateChar(s.stats);
+    updateParty();
+    updateCoopCards();
+    const me = myPlayer();
+    for (const p of s.players || []) {
+      const t = trails.get(p.name) || []; const l = t[t.length - 1];
+      if (!l || l[0] !== p.m || Math.hypot(l[1] - p.x, l[2] - p.y) > 4) { t.push([p.m, p.x, p.y]); if (t.length > 600) t.shift(); }
+      trails.set(p.name, t);
+    }
+    const tgt = (ui.followName && (s.players || []).find((p) => p.name === ui.followName)) || me;
+    if (tgt && ui.follow) {
+      if (tgt.m !== ui.master) setMaster(tgt.m);
+      ui.cx = tgt.x; ui.cy = tgt.y;
+    }
+    const c = $("conn");
+    if (!s.connected) {
+      c.textContent = {
+        eac: "Easy Anti-Cheat is running – Eldenmuni reads nothing (ban protection). Start the game with EAC disabled.",
+        access: "No access to the game – does Elden Ring run as administrator? Then run Eldenmuni as administrator too.",
+        version: "Game is still loading – or this game version is not supported",
+      }[s.reason] || "Game not found – start Elden Ring";
+      c.className = "bad";
+    }
+    else if (!me) { c.textContent = "Connected – loading screen / menu"; c.className = ""; }
+    else { c.textContent = "Live"; c.className = "ok"; }
+    updateNext();
+    $("coords").textContent = me ? `${areaName(me)}  ·  height ${me.h.toFixed(0)}` + (ui.followName && ui.follow ? `  ·  following ${ui.followName}` : "") : "";
+    dirty = true;
+  } catch (e) {
+    $("conn").textContent = "Eldenmuni server not reachable (" + e.message + ")"; $("conn").className = "bad";
+    if (!poll.reported) { poll.reported = true; report("poll: " + (e.stack || e)); }
+  }
+  setTimeout(poll, 120);
+}
+const myPlayer = () => (live.players || []).find((p) => p.me);
+const near = (list, p, f = () => true) => {
+  let best = null, bd = 1e12;
+  for (const m of list) { if (m.m !== p.m || !m.name || !f(m)) continue; const d = (m.x - p.x) ** 2 + (m.y - p.y) ** 2; if (d < bd) { bd = d; best = m; } }
+  return best;
+};
+function areaName(p) { // region name + closest grace, like the in-game location text
+  const reg = near(markers.points, p, (m) => m.t === "region"), gr = near(markers.graces, p);
+  return [reg && reg.name, gr && "Grace: " + gr.name].filter(Boolean).join("  ·  ") || MASTER_NAMES[p.m];
+}
+
+// ---------------------------------------------------------------- status panel
+function runeCost(lvl) { // runes to go from lvl to lvl+1
+  const l = lvl + 1, x = Math.max(0, ((l + 81) - 92) * 0.02);
+  return Math.floor((x + 0.1) * Math.pow(l + 81, 2)) + 1;
+}
+const fmt = (n) => n == null ? "–" : n.toLocaleString("en-US");
+function bar(id, cur, max) {
+  $("b" + id).style.width = (max > 0 ? Math.max(0, Math.min(1, cur / max)) * 100 : 0) + "%";
+  $("t" + id).textContent = `${cur} / ${max}`;
+}
+let lastEquipKey = "";
+function updateChar(s) {
+  $("cname").textContent = s.name || "–";
+  $("clevel").textContent = s.level;
+  $("crunes").textContent = fmt(s.runes);
+  const need = runeCost(s.level);
+  $("cnext").textContent = fmt(need) + (s.runes >= need ? "  ✓" : "");
+  bar("hp", s.hp[0], s.hp[1]); bar("fp", s.fp[0], s.fp[1]); bar("st", s.stamina[0], s.stamina[1]);
+  $("attrs").innerHTML = Object.entries(s.attrs).map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join("");
+  const key = JSON.stringify([s.equip, s.slotL, s.slotR]);
+  if (key !== lastEquipKey) { lastEquipKey = key; renderEquip(s); }
+}
+function itemInfo(table, id) {
+  if (id == null || id < 0) return null;
+  const t = names[table] || {};
+  if (t[id]) return { name: t[id][0], icon: t[id][1], up: 0 };
+  if (table === "WeaponName") {
+    const base = id - (id % 100), e = t[base];
+    if (e) return { name: e[0], icon: e[1], up: id % 100 };
+  }
+  return null;
+}
+function slotEl(table, id, active, count) {
+  const d = document.createElement("div");
+  d.className = "slot" + (active ? " active" : "");
+  const it = itemInfo(table, id);
+  if (!it || id === 110000) { d.classList.add("empty"); d.title = "Empty"; }
+  else {
+    if (it.icon != null) { const i = document.createElement("img"); i.src = "icons/" + it.icon + ".webp"; d.appendChild(i); }
+    if (it.up) { const u = document.createElement("span"); u.className = "up"; u.textContent = "+" + it.up; d.appendChild(u); }
+    if (count > 1) { const u = document.createElement("span"); u.className = "up"; u.textContent = "×" + count; d.appendChild(u); }
+    const label = it.name + (it.up ? " +" + it.up : "") + (count > 1 ? "  ×" + count : "");
+    d.onmouseenter = () => { for (const id of ["eqname", "invname"]) $(id).textContent = label; };
+    d.onmouseleave = () => { for (const id of ["eqname", "invname"]) $(id).textContent = ""; };
+    d.title = label;
+  }
+  return d;
+}
+function renderEquip(s) {
+  const e = s.equip;
+  const fill = (id, list) => { const box = $(id); box.innerHTML = ""; list.forEach((x) => box.appendChild(x)); };
+  fill("eqR", [1, 2, 3].map((i) => slotEl("WeaponName", e["R" + i], s.slotR === i - 1)));
+  fill("eqL", [1, 2, 3].map((i) => slotEl("WeaponName", e["L" + i], s.slotL === i - 1)));
+  fill("eqA", ["Arrow1", "Arrow2", "Bolt1", "Bolt2"].map((k) => slotEl("WeaponName", e[k])));
+  fill("eqP", ["Head", "Chest", "Hands", "Legs"].map((k) => slotEl("ProtectorName", e[k])));
+  fill("eqT", [1, 2, 3, 4].map((i) => slotEl("AccessoryName", e["Talisman" + i])));
+}
+// ---------------------------------------------------------------- inventory / flasks / lost runes / coop cards
+const INV_CATS = [
+  ["all", "All", () => true],
+  ["use", "Consumables", (c, t) => c === 4 && [0, 9, 10, 11].includes(t)],
+  ["mat", "Materials", (c, t) => c === 4 && [2, 14].includes(t)],
+  ["key", "Key items", (c, t) => c === 4 && [1, 3, 12, 15].includes(t)],
+  ["spell", "Spells", (c, t) => c === 4 && [5, 16, 17, 18].includes(t)],
+  ["ash", "Spirit Ashes", (c, t) => c === 4 && [7, 8].includes(t)],
+  ["wpn", "Weapons", (c) => c === 0],
+  ["arm", "Armor", (c) => c === 1],
+  ["tal", "Talismans", (c) => c === 2],
+  ["aow", "Ashes of War", (c) => c === 8],
+];
+const CAT_TABLE = { 0: "WeaponName", 1: "ProtectorName", 2: "AccessoryName", 4: "GoodsName", 8: "GemName" };
+const goodsType = (id) => ((names.GoodsName || {})[id] || [])[2] || 0;
+let invKey = "";
+function renderInventory() {
+  if (!names) return;
+  const q = $("invq").value.trim().toLowerCase();
+  const key = JSON.stringify([inventory.length, inventory.reduce((a, e) => a + e[1] * 7 + e[2], 0), q, ui.invCat]);
+  if (key === invKey) return;
+  invKey = key;
+  const counts = {};
+  const rows = inventory.filter(([c, id]) => CAT_TABLE[c] && !(c === 0 && id === 110000) && itemInfo(CAT_TABLE[c], id)); // 110000 = "unarmed" filler
+  for (const [k, , f] of INV_CATS) counts[k] = rows.filter(([c, id]) => f(c, goodsType(id))).length;
+  $("invcats").innerHTML = "";
+  for (const [k, label] of INV_CATS) {
+    const b = document.createElement("button");
+    b.innerHTML = `${label} <small>${counts[k]}</small>`;
+    b.className = ui.invCat === k ? "on" : "";
+    b.onclick = () => { ui.invCat = k; saveUi(); renderInventory(); };
+    $("invcats").appendChild(b);
+  }
+  const f = INV_CATS.find((c) => c[0] === ui.invCat)[2];
+  const list = rows.filter(([c, id]) => f(c, goodsType(id)) && (!q || itemInfo(CAT_TABLE[c], id).name.toLowerCase().includes(q)))
+    .sort((a, b) => a[0] - b[0] || goodsType(a[1]) - goodsType(b[1]) || a[1] - b[1]);
+  const g = $("invgrid"); g.innerHTML = "";
+  for (const [c, id, n] of list) g.appendChild(slotEl(CAT_TABLE[c], id, false, n));
+  if (!list.length) g.innerHTML = '<div class="muted">Nothing found</div>';
+}
+$("invq").addEventListener("input", renderInventory);
+function updateFlasks() {
+  const fl = inventory.filter(([c, id]) => c === 4 && ((id >= 1000 && id < 1100) || goodsType(id) === 9));
+  $("flasks").innerHTML = fl.map(([c, id, n]) => {
+    const it = itemInfo("GoodsName", id);
+    return it ? `<span title="${esc(it.name)}">${it.icon != null ? `<img src="icons/${it.icon}.webp">` : ""}<b>${n}</b> ${esc(it.name.replace(/^Flask of /, ""))}</span>` : "";
+  }).join("");
+}
+function updateStain() {
+  const st = mineStain(), el = $("stain"), me = myPlayer();
+  if (!st) { el.style.display = "none"; return; }
+  const dist = me && me.m === st.m ? ` · ${Math.round(Math.hypot(me.x - st.x, me.y - st.y))} m away` : ` · ${MASTER_NAMES[st.m]}`;
+  el.innerHTML = `<img src="sprites/MENU_MAP_DropSoul.png">Lost runes: <b>${fmt(st.runes)}</b>${dist}` +
+    `<span class="x" title="Already picked up – hide">×</span>`;
+  el.querySelector(".x").onclick = (e) => {
+    e.stopPropagation(); deaths.stain = null; el.style.display = "none"; dirty = true;
+    fetch("/api/stain-clear", { method: "POST" });
+  };
+  el.style.display = "flex";
+  el.onclick = () => { ui.follow = false; syncToggles(); setMaster(st.m); ui.cx = st.x; ui.cy = st.y; ui.scale = Math.max(ui.scale, 0.8); dirty = true; };
+}
+function gearRow(table, ids) {
+  const box = document.createElement("div"); box.className = "slots";
+  ids.forEach((id) => box.appendChild(slotEl(table, id)));
+  return box;
+}
+let coopKey = "";
+function updateCoopCards() {
+  const others = (live.players || []).filter((p) => !p.me);
+  const box = $("coopcards"), me = myPlayer();
+  const key = JSON.stringify(others.map((p) => [p.name, p.level, p.attrs, p.equip]));
+  if (key !== coopKey) {
+    coopKey = key;
+    box.innerHTML = others.length ? "" : '<div class="muted">No co-op partner connected.</div>';
+    for (const p of others) {
+      const c = document.createElement("div"); c.className = "card"; c.dataset.name = p.name;
+      c.innerHTML = `<div class="hd"><img src="sprites/MENU_MAP_Coop_01.png"><div><div class="n">${esc(p.name)}</div><div class="d">Level ${p.level} · <span class="dist"></span></div></div></div>
+        <div class="bar hp"><i></i><span></span></div>`;
+      c.querySelector(".hd").onclick = () => { ui.followName = p.name; ui.follow = true; syncToggles(); saveUi(); dirty = true; };
+      if (p.attrs) {
+        const a = document.createElement("div"); a.className = "attrs";
+        a.innerHTML = Object.entries(p.attrs).map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join("");
+        c.appendChild(a);
+      }
+      const e = p.equip || {};
+      if (p.equip) {
+        for (const [lbl, table, ids] of [["Right hand", "WeaponName", [e.R1, e.R2, e.R3]], ["Left hand", "WeaponName", [e.L1, e.L2, e.L3]],
+          ["Armor", "ProtectorName", [e.Head, e.Chest, e.Hands, e.Legs]],
+          ["Talismans", "AccessoryName", [e.Talisman1, e.Talisman2, e.Talisman3, e.Talisman4]]]) {
+          const l = document.createElement("div"); l.className = "lbl"; l.textContent = lbl; c.appendChild(l);
+          c.appendChild(gearRow(table, ids));
+        }
+      }
+      const n = document.createElement("div"); n.id = ""; n.className = "eqhover"; c.appendChild(n);
+      box.appendChild(c);
+    }
+  }
+  for (const p of others) { // live part
+    const c = box.querySelector(`.card[data-name="${CSS.escape(p.name)}"]`); if (!c) continue;
+    if (p.hp) { c.querySelector(".bar i").style.width = Math.min(100, p.hp[0] / p.hp[1] * 100) + "%"; c.querySelector(".bar span").textContent = `${p.hp[0]} / ${p.hp[1]}`; }
+    c.querySelector(".dist").textContent = me && me.m === p.m ? Math.round(Math.hypot(p.x - me.x, p.y - me.y)) + " m away" : MASTER_NAMES[p.m];
+  }
+}
+document.querySelectorAll("#tabs button").forEach((b) => b.onclick = () => { ui.tab = b.dataset.tab; saveUi(); syncTabs(); });
+function syncTabs() {
+  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === ui.tab));
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.id === "tab-" + ui.tab));
+}
+syncTabs();
+
+function updateParty() {
+  const pl = live.players || [];
+  const me = myPlayer();
+  const others = pl.filter((p) => !p.me);
+  // co-op parts only exist while a partner is connected (Seamless Coop or any other co-op)
+  document.querySelector('[data-tab="coop"]').style.display = others.length ? "" : "none";
+  $("partysec").style.display = others.length ? "" : "none";
+  if (!others.length && ui.tab === "coop") { ui.tab = "status"; syncTabs(); }
+  const box = $("plist");
+  if (!others.length) { box.innerHTML = ""; return; }
+  box.innerHTML = "";
+  for (const p of pl) {
+    const d = document.createElement("div");
+    d.className = "pl";
+    const dist = me && !p.me ? Math.hypot(p.x - me.x, p.y - me.y) : 0;
+    const hp = p.hp ? `<div class="bar hp"><i style="width:${Math.min(100, p.hp[0] / p.hp[1] * 100)}%"></i></div>` : "";
+    d.innerHTML = `<img src="sprites/${p.me ? "MENU_MAP_Player_01" : "MENU_MAP_Coop_01"}.png"><div><div class="n">${esc(p.name)} <span class="d">Level ${p.level}</span></div>${hp}<div class="d">${p.me ? "You" : Math.round(dist) + " m away"}</div></div>`;
+    d.className += (ui.follow && (ui.followName || myPlayer()?.name) === p.name) ? " on" : "";
+    d.title = "Click: map follows " + (p.me ? "you" : p.name);
+    d.onclick = () => { ui.followName = p.me ? null : p.name; ui.follow = true; syncToggles(); saveUi(); dirty = true; };
+    box.appendChild(d);
+  }
+}
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function updateProgress() {
+  if (!markers) return;
+  const cnt = (list, f = () => true) => { const l = list.filter(f); return [l.filter((m) => flagSet.has(m.flag)).length, l.length]; };
+  const rows = [
+    ["Sites of Grace discovered", cnt(markers.graces, (m) => m.m !== "M10" || meta.dlc)],
+    ["Items picked up", cnt(markers.items, (m) => m.flag && (m.m !== "M10" || meta.dlc))],
+    ["Bosses defeated", cnt(markers.bosses, (m) => m.m !== "M10" || meta.dlc)],
+  ];
+  let frag = 0, fragAll = 0;
+  for (const [m, bits] of Object.entries(meta.pieces)) {
+    if (m === "M10" && !meta.dlc) continue;
+    for (const [bit, flag] of Object.entries(bits)) { if (+bit > 15 && m === "M00") continue; fragAll++; if (flagSet.has(+flag)) frag++; }
+  }
+  rows.push(["Map fragments", [frag, fragAll]]);
+  $("prog").innerHTML = rows.map(([k, [a, b]]) => `<div><span>${k}</span><b>${a} / ${b}</b></div>`).join("");
+}
+
+// ---------------------------------------------------------------- view math
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = window.devicePixelRatio || 1;
+  W = cv.clientWidth; H = cv.clientHeight;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  dirty = true;
+}
+window.addEventListener("resize", resize);
+const toScreen = (x, y) => [(x - ui.cx) * ui.scale + W / 2, (y - ui.cy) * ui.scale + H / 2];
+const toMap = (sx, sy) => [(sx - W / 2) / ui.scale + ui.cx, (sy - H / 2) / ui.scale + ui.cy];
+
+// ---------------------------------------------------------------- drawing
+function ownedMask() {
+  if (ui.reveal) return "ffffffff";
+  return (live.owned && live.owned[ui.master]) || "00000000";
+}
+// own pyramid: z=0 is the game's level 0 (1 map px = 1 tile px), z=k halves resolution k times
+function drawPyr(z) {
+  const size = 256 << z, mask = ownedMask(), n = Math.ceil(MAP_PX / size);
+  const [x0, y0] = toMap(0, 0), [x1, y1] = toMap(W, H);
+  const c0 = Math.max(0, Math.floor(x0 / size)), c1 = Math.min(n - 1, Math.floor(x1 / size));
+  const r0 = Math.max(0, Math.floor(y0 / size)), r1 = Math.min(n - 1, Math.floor(y1 / size));
+  let missing = false;
+  for (let c = c0; c <= c1; c++) for (let r = r0; r <= r1; r++) {
+    const im = img(`/pyr/${ui.master}/${z}/${c}_${r}/${mask}.webp`);
+    if (!ready(im)) { if (!im.bad) missing = true; continue; }
+    const [sx, sy] = toScreen(c * size, r * size);
+    ctx.drawImage(im, sx, sy, size * ui.scale + 0.6, size * ui.scale + 0.6);
+  }
+  return missing;
+}
+function pickZ() {
+  const z = Math.floor(Math.log2(1 / (ui.scale * DPR)));
+  return Math.max(0, Math.min(6, z));
+}
+
+const isDone = (m) => !!(m.flag && flagSet.has(m.flag)); // grace discovered / boss defeated / item picked up
+function visible(m) {
+  if (m.m !== ui.master || !ui.layers[m.kind]) return false;
+  if (m.kind === "points" && !m.flag) return true; // plain map points: always shown (orientation)
+  return ui.view === "all" || (ui.view === "done") === isDone(m);
+}
+// one done/open look for every marker kind: open = vivid + glow, done = grey + gold check
+function check(sx, sy, s) {
+  ctx.globalAlpha = 1; ctx.filter = "none";
+  const x = sx + s * 0.36, y = sy - s * 0.36, r = Math.max(5, s * 0.2);
+  ctx.fillStyle = "#1c170e"; ctx.strokeStyle = "#c9a95c"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); ctx.stroke();
+  ctx.strokeStyle = "#ffe7a0"; ctx.lineWidth = Math.max(1.5, r * 0.32);
+  ctx.beginPath(); ctx.moveTo(x - r * 0.5, y); ctx.lineTo(x - r * 0.1, y + r * 0.45); ctx.lineTo(x + r * 0.55, y - r * 0.45); ctx.stroke();
+}
+function glow(sx, sy, r, rgb, a) {
+  const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, r);
+  g.addColorStop(0, `rgba(${rgb},${a})`); g.addColorStop(1, `rgba(${rgb},0)`);
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sx, sy, r, 0, 7); ctx.fill();
+}
+const GREY = "grayscale(1) brightness(.75)";
+let drawn = []; // hit-test list [sx, sy, r, marker]
+function drawMarker(m, sx, sy, z) {
+  const done = isDone(m);
+  let r = 0;
+  if (m.kind === "graces") { // discovered: warm glow; not yet: grey ghost with a dashed ring
+    const s = Math.max(14, Math.min(40, 80 * z));
+    const im = sprite("MENU_MAP_01_Bonfire");
+    if (done) glow(sx, sy, s * 0.9, "255,190,80", 0.45);
+    else {
+      ctx.filter = GREY; ctx.globalAlpha = 0.6;
+      ctx.setLineDash([3, 3]); ctx.strokeStyle = "rgba(200,190,170,.7)"; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(sx, sy, s * 0.55, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (ready(im)) ctx.drawImage(im, sx - s / 2, sy - s / 2, s, s);
+    r = s / 2;
+  } else if (m.kind === "points") {
+    const im = m.icon ? sprite("MENU_MAP_" + (ICON_ALIAS[m.icon] || String(m.icon).padStart(2, "0"))) : null;
+    const s = Math.max(18, Math.min(60, 120 * z));
+    ctx.globalAlpha = 1;
+    if (m.flag && !done) { ctx.filter = GREY; ctx.globalAlpha = 0.6; }
+    if (im && ready(im)) {
+      const k = s / Math.max(im.naturalWidth, im.naturalHeight);
+      ctx.drawImage(im, sx - im.naturalWidth * k / 2, sy - im.naturalHeight * k / 2, im.naturalWidth * k, im.naturalHeight * k);
+    } else return; // churches/wells have no icon in the game either (painted into the map art)
+    r = s / 2;
+  } else if (m.kind === "items") { // lying there: sparkle like in the game; picked up: grey hollow / grey icon
+    const big = z > 0.6, col = CAT_COLOR[m.cat] || "#e8d49a";
+    if (big && m.icon != null) {
+      const s = 30, im = img("icons/" + m.icon + ".webp");
+      if (!done) glow(sx, sy, s, "255,236,170", 0.5);
+      ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.beginPath(); ctx.arc(sx, sy, s / 2 + 2, 0, 7); ctx.fill();
+      if (done) { ctx.filter = GREY; ctx.globalAlpha = 0.5; }
+      if (ready(im)) ctx.drawImage(im, sx - s / 2, sy - s / 2, s, s);
+      if (done) check(sx, sy, s);
+      r = s / 2;
+    } else if (done) {
+      const s = z > 0.25 ? 4 : 3;
+      ctx.globalAlpha = 0.55; ctx.strokeStyle = "#8a8478"; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(sx, sy, s, 0, 7); ctx.stroke();
+      r = 6;
+    } else {
+      const s = z > 0.25 ? 6 : 4;
+      glow(sx, sy, s * 2.6, "255,236,170", 0.35);
+      ctx.fillStyle = col; ctx.strokeStyle = "#000"; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(sx, sy, s, 0, 7); ctx.fill(); ctx.stroke();
+      r = Math.max(s, 7);
+    }
+  } else if (m.kind === "bosses") { // alive: blood-red aura; defeated: grey skull + gold check
+    const s = Math.max(18, Math.min(46, 90 * z));
+    const im = sprite("MENU_MAP_Enemy_00");
+    if (!done) {
+      const pulse = 0.35 + 0.15 * Math.sin(performance.now() / 400);
+      glow(sx, sy, s * 1.1, "220,40,30", pulse);
+    } else { ctx.filter = GREY; ctx.globalAlpha = 0.55; }
+    if (ready(im)) ctx.drawImage(im, sx - s / 2, sy - s / 2, s, s);
+    if (done) check(sx, sy, s);
+    r = s / 3;
+  }
+  ctx.globalAlpha = 1; ctx.filter = "none";
+  drawn.push([sx, sy, r, m]);
+}
+const arrow = (m, me) => "↑↗→↘↓↙←↖"[Math.round((Math.atan2(m.x - me.x, me.y - m.y) / (Math.PI / 4) + 8)) % 8];
+const dist = (d) => d < 1000 ? Math.round(d) + " m" : (d / 1000).toFixed(1) + " km";
+let nearbyKey = "";
+function updateNearby(me) { // "what is still missing around me": open graces/bosses/items within 1 km, closest first
+  const box = $("nearby");
+  const key = me ? `${me.m}|${Math.round(me.x / 15)}|${Math.round(me.y / 15)}|${flagsT}` : "";
+  if (key === nearbyKey) return;
+  nearbyKey = key;
+  if (!me || !markers) { box.innerHTML = '<div class="none">No character loaded</div>'; return; }
+  const list = [];
+  for (const k of ["graces", "bosses", "items"]) for (const m of markers[k]) {
+    if (m.m !== me.m || isDone(m) || !m.flag) continue;
+    const d = Math.hypot(m.x - me.x, m.y - me.y);
+    if (d < 1000) list.push([d, m]);
+  }
+  list.sort((a, b) => a[0] - b[0]);
+  box.innerHTML = list.length ? "" : '<div class="none">Everything around here is done ✓</div>';
+  for (const [d, m] of list.slice(0, 40)) {
+    const row = document.createElement("div");
+    const ic = m.kind === "graces" ? "sprites/MENU_MAP_01_Bonfire.png" : m.kind === "bosses" ? "sprites/MENU_MAP_Enemy_00.png"
+      : m.icon != null ? "icons/" + m.icon + ".webp" : "";
+    row.innerHTML = `${ic ? `<img src="${ic}" alt="">` : ""}<span></span><b>${arrow(m, me)} ${dist(d)}</b>`;
+    row.querySelector("span").textContent = m.name || kindName(m);
+    row.onclick = () => focusMarker(m);
+    box.appendChild(row);
+  }
+  if (list.length > 40) box.insertAdjacentHTML("beforeend", `<div class="none">… and ${list.length - 40} more</div>`);
+}
+let next = []; // [kind, marker, dist]
+const NEXT_KINDS = [["graces", "Grace"], ["bosses", "Boss"], ["items", "Item"]];
+function updateNext() {
+  const me = myPlayer(), box = $("next");
+  updateNearby(me);
+  next = [];
+  if (me && markers && ui.view !== "done") for (const [k] of NEXT_KINDS) {
+    if (!ui.layers[k]) continue;
+    let best = null, bd = Infinity;
+    for (const m of markers[k]) {
+      if (m.m !== me.m || isDone(m)) continue;
+      const d = Math.hypot(m.x - me.x, m.y - me.y);
+      if (d < bd) { bd = d; best = m; }
+    }
+    if (best) next.push([k, best, bd]);
+  }
+  box.innerHTML = next.length ? "<b>Next open:</b>" : "";
+  for (const [k, m, d] of next) {
+    const s = document.createElement("span");
+    s.textContent = `${NEXT_KINDS.find((n) => n[0] === k)[1]} ${arrow(m, me)} ${dist(d)}`;
+    s.title = m.name || "";
+    s.onclick = () => focusMarker(m);
+    box.appendChild(s);
+  }
+}
+function drawNext() { // dashed golden guide line + ring to each nearest open target
+  const me = myPlayer();
+  if (!me || me.m !== ui.master || ui.view !== "open") return;
+  const [px, py] = toScreen(me.x, me.y), t = performance.now() / 600;
+  for (const [, m] of next) {
+    const [sx, sy] = toScreen(m.x, m.y);
+    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(sx, sy);
+    ctx.strokeStyle = "rgba(0,0,0,.55)"; ctx.lineWidth = 4; ctx.stroke(); // dark under-stroke: readable on snow too
+    ctx.setLineDash([8, 6]); ctx.lineDashOffset = -t * 6;
+    ctx.strokeStyle = "rgba(255,207,106,.95)"; ctx.lineWidth = 2; ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath(); ctx.arc(sx, sy, 16 + 3 * Math.sin(t), 0, 7);
+    ctx.strokeStyle = "rgba(0,0,0,.6)"; ctx.lineWidth = 4.5; ctx.stroke();
+    ctx.strokeStyle = "#ffcf6a"; ctx.lineWidth = 2.5; ctx.stroke();
+  }
+}
+function focusMarker(m) {
+  ui.follow = false; syncToggles(); setMaster(m.m); ui.cx = m.x; ui.cy = m.y; ui.scale = Math.max(ui.scale, 0.8);
+  selected = m; dirty = true;
+}
+function drawLabels(z) {
+  if (z > 0.35) return;
+  ctx.font = `${z < 0.1 ? 15 : 18}px Georgia`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  for (const m of markers.points) {
+    if (m.t !== "region" || m.m !== ui.master || !m.name) continue;
+    if (m.flag && !flagSet.has(m.flag) && ui.view === "done") continue;
+    const [sx, sy] = toScreen(m.x, m.y);
+    if (sx < -200 || sy < -50 || sx > W + 200 || sy > H + 50) continue;
+    ctx.lineWidth = 4; ctx.strokeStyle = "rgba(0,0,0,.8)"; ctx.strokeText(m.name, sx, sy - 30);
+    ctx.fillStyle = "#e8d49a"; ctx.fillText(m.name, sx, sy - 30);
+  }
+}
+function drawPlayers() {
+  for (const p of live.players || []) {
+    if (p.m !== ui.master) continue;
+    const [sx, sy] = toScreen(p.x, p.y);
+    const im = sprite(p.me ? "MENU_MAP_Player_01" : "MENU_MAP_Coop_01");
+    const s = 54;
+    ctx.save();
+    ctx.translate(sx, sy);
+    if (p.me) {
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 30);
+      glow.addColorStop(0, "rgba(255,220,120,.55)"); glow.addColorStop(1, "rgba(255,220,120,0)");
+      ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(0, 0, 30, 0, 7); ctx.fill();
+    }
+    ctx.rotate(p.a || 0);
+    if (ready(im)) {
+      const k = s / im.naturalHeight;
+      ctx.drawImage(im, -im.naturalWidth * k / 2, -s / 2, im.naturalWidth * k, s);
+    }
+    ctx.restore();
+    if (!p.me) {
+      ctx.font = "16px Georgia"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+      ctx.lineWidth = 4; ctx.strokeStyle = "rgba(0,0,0,.85)"; ctx.strokeText(p.name, sx, sy + 26);
+      ctx.fillStyle = "#cfe3ff"; ctx.fillText(p.name, sx, sy + 26);
+    }
+    drawn.push([sx, sy, 20, { kind: "player", p }]);
+  }
+}
+function drawTrails() {
+  if (!ui.trail) return;
+  ctx.lineWidth = 3; ctx.lineCap = "round"; ctx.setLineDash([2, 7]);
+  for (const p of live.players || []) {
+    const t = trails.get(p.name); if (!t || t.length < 2) continue;
+    ctx.strokeStyle = p.me ? "rgba(255,214,120,.75)" : "rgba(140,195,255,.75)";
+    ctx.beginPath(); let on = false;
+    for (const [m, x, y] of t) {
+      if (m !== ui.master) { on = false; continue; }
+      const [sx, sy] = toScreen(x, y);
+      if (on) ctx.lineTo(sx, sy); else { ctx.moveTo(sx, sy); on = true; }
+    }
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+}
+function drawOffscreen() { // partner outside the view: arrow at the edge with name + distance
+  const me = myPlayer();
+  for (const p of live.players || []) {
+    if (p.me) continue;
+    const [sx, sy] = toScreen(p.x, p.y);
+    const other = p.m !== ui.master;
+    if (!other && sx > 30 && sy > 70 && sx < W - 30 && sy < H - 40) continue;
+    const ang = other ? Math.PI : Math.atan2(sy - H / 2, sx - W / 2);
+    const m = 46, ex = Math.max(m, Math.min(W - m, W / 2 + Math.cos(ang) * W)), ey = Math.max(m + 40, Math.min(H - m, H / 2 + Math.sin(ang) * H));
+    ctx.save(); ctx.translate(ex, ey); ctx.rotate(ang);
+    ctx.fillStyle = "rgba(140,195,255,.95)"; ctx.strokeStyle = "#000"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(18, 0); ctx.lineTo(-10, -12); ctx.lineTo(-4, 0); ctx.lineTo(-10, 12); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.restore();
+    const dist = me && !other ? ` · ${Math.round(Math.hypot(p.x - me.x, p.y - me.y))} m` : ` · ${MASTER_NAMES[p.m] || ""}`;
+    ctx.font = "15px Georgia"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const ty = ey + (ey > H / 2 ? -26 : 26);
+    ctx.lineWidth = 4; ctx.strokeStyle = "rgba(0,0,0,.85)"; ctx.strokeText(p.name + dist, ex, ty);
+    ctx.fillStyle = "#cfe3ff"; ctx.fillText(p.name + dist, ex, ty);
+    drawn.push([ex, ey, 22, { kind: "player", p }]);
+  }
+}
+function mineStain() { // stain of the character that is loaded right now
+  const st = deaths.stain, name = live.stats && live.stats.name;
+  return st && (!st.who || !name || st.who === name) ? st : null;
+}
+function drawDeaths() {
+  const st = mineStain(), t = performance.now() / 1000;
+  const put = (m, x, y, text, color, big) => {
+    if (m !== ui.master) return;
+    const [sx, sy] = toScreen(x, y), im = sprite("MENU_MAP_DropSoul"), s = big ? 44 : 30;
+    const glow = ctx.createRadialGradient(sx, sy, 2, sx, sy, s);
+    glow.addColorStop(0, `rgba(255,90,50,${0.35 + 0.25 * Math.sin(t * 3)})`); glow.addColorStop(1, "rgba(255,90,50,0)");
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(sx, sy, s, 0, 7); ctx.fill();
+    if (ready(im)) ctx.drawImage(im, sx - s / 2, sy - s / 2, s, s);
+    ctx.font = "15px Georgia"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+    ctx.lineWidth = 4; ctx.strokeStyle = "rgba(0,0,0,.85)"; ctx.strokeText(text, sx, sy + s / 2);
+    ctx.fillStyle = color; ctx.fillText(text, sx, sy + s / 2);
+    drawn.push([sx, sy, s / 2, { kind: "death", text }]);
+  };
+  if (st) put(st.m, st.x, st.y, fmt(st.runes) + " runes", "#ffb48a", true);
+  for (const [n, d] of Object.entries(deaths.partners || {})) put(d.m, d.x, d.y, n + " died", "#cfe3ff", false);
+}
+function drawNotes() {
+  if (!ui.layers.notes) return;
+  for (const n of notes) {
+    if (n.m !== ui.master) continue;
+    const [sx, sy] = toScreen(n.x, n.y);
+    const im = sprite("MENU_MAP_memo_" + n.icon);
+    if (ready(im)) ctx.drawImage(im, sx - 18, sy - 18, 36, 36);
+    drawn.push([sx, sy, 18, { kind: "note", n }]);
+  }
+}
+
+function frame() {
+  if (dirty && markers) {
+    dirty = false;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = "#0d0b08"; ctx.fillRect(0, 0, W, H);
+    ctx.imageSmoothingQuality = "high";
+    const zz = pickZ();
+    drawPyr(6); // whole-map base, always cached
+    if (zz < 6) { if (zz < 4) drawPyr(Math.min(6, zz + 2)); drawPyr(zz); }
+    drawn = [];
+    const z = ui.scale;
+    const pad = 40;
+    for (const k of ["points", "graces", "bosses", "items"]) {
+      for (const m of markers[k]) {
+        if (!visible(m)) continue;
+        const [sx, sy] = toScreen(m.x, m.y);
+        if (sx < -pad || sy < -pad || sx > W + pad || sy > H + pad) continue;
+        if (k === "items" && z < 0.12) continue; // too dense when zoomed far out
+        drawMarker(m, sx, sy, z);
+      }
+    }
+    drawLabels(z);
+    drawNext();
+    drawNotes();
+    drawTrails();
+    drawDeaths();
+    drawPlayers();
+    drawOffscreen();
+    if (selected) placePopup();
+  }
+  requestAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------- interaction
+let drag = null;
+cv.addEventListener("mousedown", (e) => {
+  if (e.button !== 0) return;
+  drag = { x: e.clientX, y: e.clientY, cx: ui.cx, cy: ui.cy, moved: false };
+  cv.classList.add("drag");
+});
+window.addEventListener("mousemove", (e) => {
+  if (drag) {
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) {
+      drag.moved = true;
+      if (ui.follow) { ui.follow = false; syncToggles(); }
+    }
+    ui.cx = drag.cx - dx / ui.scale; ui.cy = drag.cy - dy / ui.scale; dirty = true;
+    return;
+  }
+  if (e.target !== cv) { $("tooltip").style.display = "none"; return; }
+  const h = hit(e.offsetX, e.offsetY), tt = $("tooltip");
+  if (h) {
+    tt.textContent = label(h); tt.style.display = "block";
+    tt.style.left = (e.offsetX + 16) + "px"; tt.style.top = (e.offsetY + 12) + "px";
+    cv.style.cursor = "pointer";
+  } else { tt.style.display = "none"; cv.style.cursor = ""; }
+});
+window.addEventListener("mouseup", (e) => {
+  if (!drag) return;
+  const was = drag; drag = null; cv.classList.remove("drag");
+  if (!was.moved && e.target === cv) {
+    const h = hit(e.offsetX, e.offsetY);
+    if (h && h.kind === "player") { ui.followName = h.p.me ? null : h.p.name; ui.follow = true; syncToggles(); }
+    selected = h && !["player", "death"].includes(h.kind) ? h : null;
+    if (!selected) $("popup").style.display = "none";
+    dirty = true;
+  }
+  saveUi();
+});
+cv.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const [mx, my] = toMap(e.offsetX, e.offsetY);
+  const f = Math.exp(-e.deltaY * 0.0015);
+  ui.scale = Math.max(0.03, Math.min(4, ui.scale * f));
+  if (!ui.follow) { ui.cx = mx - (e.offsetX - W / 2) / ui.scale; ui.cy = my - (e.offsetY - H / 2) / ui.scale; }
+  dirty = true; saveUi();
+}, { passive: false });
+cv.addEventListener("dblclick", (e) => {
+  const [mx, my] = toMap(e.offsetX, e.offsetY);
+  ui.scale = Math.min(4, ui.scale * 2); ui.cx = mx; ui.cy = my; ui.follow = false; syncToggles(); dirty = true;
+});
+cv.addEventListener("contextmenu", (e) => { // own map notes like the in-game stamps
+  e.preventDefault();
+  const h = hit(e.offsetX, e.offsetY);
+  if (h && h.kind === "note") notes = notes.filter((n) => n !== h.n);
+  else {
+    const [x, y] = toMap(e.offsetX, e.offsetY);
+    const icon = String(20 + (notes.length % 10));
+    notes.push({ m: ui.master, x, y, icon });
+  }
+  localStorage.setItem("erc-notes", JSON.stringify(notes));
+  dirty = true;
+});
+window.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT") return;
+  if (e.key === "v" || e.key === "V") { // cycle All -> Open -> Done
+    ui.view = { all: "open", open: "done", done: "all" }[ui.view] || "all"; syncToggles(); updateNext(); dirty = true; saveUi();
+  }
+  if (e.key === "f" || e.key === "F") { ui.follow = !ui.follow; ui.followName = null; syncToggles(); dirty = true; saveUi(); }
+  if (e.key === "+") { ui.scale = Math.min(4, ui.scale * 1.4); dirty = true; }
+  if (e.key === "-") { ui.scale = Math.max(0.03, ui.scale / 1.4); dirty = true; }
+});
+
+function hit(sx, sy) {
+  let best = null, bd = 1e9;
+  for (let i = drawn.length - 1; i >= 0; i--) {
+    const [x, y, r, m] = drawn[i];
+    const d = Math.hypot(x - sx, y - sy);
+    if (d <= Math.max(r, 8) && d < bd) { bd = d; best = m; }
+  }
+  return best;
+}
+function label(m) {
+  if (m.kind === "player") return `${m.p.name} (level ${m.p.level}) – click: map follows`;
+  if (m.kind === "note") return "Note – right-click removes it";
+  if (m.kind === "death") return m.text;
+  return m.name || kindName(m);
+}
+// ---------------------------------------------------------------- bosses
+const DMG = ["Standard", "Slash", "Strike", "Pierce", "Magic", "Fire", "Lightning", "Holy"];
+const STATUS = ["Poison", "Scarlet Rot", "Bleed", "Death", "Frost", "Sleep", "Madness"];
+// level hint from the boss's area-scaling tier (its HP multiplier); anchors: Margit 1.656 ~ 25, Morgott 4.125 ~ 85, Malenia 7.42 ~ 140
+const TIER_LV = [[1, 1], [1.141, 10], [1.281, 15], [1.656, 25], [1.813, 30], [2.266, 40], [2.688, 55], [3.25, 65],
+  [3.703, 75], [4.125, 85], [4.844, 100], [5.484, 110], [6.688, 125], [7.203, 135], [7.5, 145]];
+function recLevel(t) {
+  if (!t) return null;
+  for (let i = 1; i < TIER_LV.length; i++) {
+    const [a, la] = TIER_LV[i - 1], [b, lb] = TIER_LV[i];
+    if (t <= b) return Math.round(la + (lb - la) * Math.max(0, (t - a) / (b - a)));
+  }
+  return 150;
+}
+const tipFor = (m) => tips["e" + m.flag] || (m.npc && tips["m" + Math.floor(m.npc / 10000)]) || null;
+function bossInfo(m, lb) { // lb = live boss {hp, max} or null (map popup)
+  let h = '<div class="binfo">';
+  if (lb) {
+    const pct = Math.max(0, lb.hp / lb.max);
+    h += `<div class="bhp"><div style="width:${(pct * 100).toFixed(1)}%"></div><span>${fmt(lb.hp)} / ${fmt(lb.max)} · ${Math.round(pct * 100)} %</span></div>`;
+  }
+  const lv = recLevel(m.tier), me = myPlayer(), others = (live.players || []).filter((p) => !p.me);
+  const info = [];
+  if (m.runes) info.push(`<b>${fmt(m.runes)}</b> runes`);
+  if (m.hp && !lb) info.push(`<b>${fmt(m.hp)}</b> HP (solo)`);
+  if (lv) {
+    const lvls = [me, ...others].filter(Boolean).map((p) => `<span class="${p.level < lv - 10 ? "lo" : "ok"}">${esc(p.name)} ${p.level}</span>`);
+    info.push(`recommended level about <b>${Math.max(1, lv - 10)}–${lv + 10}</b>` + (lvls.length ? ` · ${lvls.join(" · ")}` : ""));
+  }
+  if (info.length) h += `<div class="bmeta">${info.join(" · ")}</div>`;
+  if (others.length && lb) h += `<div class="bmeta">In co-op the boss has more HP than solo.</div>`;
+  if (m.cut) {
+    const top = Math.max(...m.cut), low = Math.min(...m.cut);
+    h += '<div class="blabel">DAMAGE TAKEN</div><div class="bchips">' + m.cut.map((c, i) => {
+      const cls = c >= 1.05 && c === top ? "weak" : c <= 0.75 || (c === low && c < 0.95) ? "res" : "";
+      return `<span class="${cls}">${DMG[i]} ${Math.round(c * 100)} %</span>`;
+    }).join("") + "</div>";
+  }
+  if (m.res) {
+    const open = m.res.filter((r) => r < 999), best = open.length ? Math.min(...open) : null;
+    h += '<div class="blabel">STATUS EFFECTS</div><div class="bchips">' + m.res.map((r, i) => {
+      if (r >= 999) return `<span class="imm">${STATUS[i]} immune</span>`;
+      const cls = r === best && r < 400 ? "weak" : r >= 400 ? "res" : "";
+      return `<span class="${cls}">${STATUS[i]} ${r < 200 ? "easy" : r < 400 ? "medium" : "hard"}</span>`;
+    }).join("") + "</div>";
+  } else if (m.human) h += '<div class="bmeta">Human enemy: values depend on their equipment.</div>';
+  const t = tipFor(m);
+  if (t) {
+    if (t.p) h += `<div class="blabel">PHASES</div><div class="btext">${esc(t.p)}</div>`;
+    if (t.t) h += `<div class="blabel">TACTICS</div><div class="btext">${esc(t.t)}</div>`;
+  }
+  return h + "</div>";
+}
+let bossShown = null, bossWon = null, bossSmall = false, bossHidden = null;
+function bossFor(eid) { // live entity -> boss marker (multi-part fights use the next entity ids)
+  return markers.bosses.find((b) => b.flag === eid) || markers.bosses.find((b) => eid - b.flag > 0 && eid - b.flag < 4);
+}
+function updateBossCard(list) {
+  const card = $("bosscard"), now = performance.now();
+  const ppl = (live.players || []);
+  let best = null, bd = Infinity;
+  for (const lb of list) {
+    if (lb.hp <= 0) continue;
+    const m = bossFor(lb.id);
+    if (!m) continue;
+    const d = Math.min(...ppl.filter((p) => p.m === lb.m).map((p) => Math.hypot(p.x - lb.x, p.y - lb.y)), Infinity);
+    const engaged = d < 70 || (lb.hp < lb.max && d < 200); // standing at it, or already fighting it
+    if (engaged && d < bd) { bd = d; best = { lb, m }; }
+  }
+  // the boss we showed just died: short victory banner
+  if (bossShown && (!best || best.m !== bossShown.m)) {
+    const dead = list.find((x) => bossFor(x.id) === bossShown.m && x.hp <= 0);
+    if (dead || (bossShown.m.flag && flagSet.has(bossShown.m.flag))) bossWon = { m: bossShown.m, until: now + 9000 };
+    bossShown = null;
+  }
+  if (best) {
+    bossShown = best; bossWon = null;
+    // stats/tips of the character actually fought (helpers in multi-enemy fights have their own NpcParam)
+    const st = (markers.bossNpc || {})[best.lb.npc];
+    const shown = st ? Object.assign({}, best.m, st, { npc: best.lb.npc, name: st.name || best.m.name,
+      flag: best.lb.id === best.m.flag ? best.m.flag : -1, runes: best.m.runes }) : best.m;
+    if (bossHidden === best.m.flag) { card.style.display = "none"; return; }
+    card.className = bossSmall ? "small" : "";
+    card.innerHTML = `<span class="x" title="Small / large (click) · right-click: hide">${bossSmall ? "▼" : "▲"}</span>` +
+      `<div class="bhead"><span class="bn">${esc(shown.name || "Boss")}</span><span class="bs">${Math.round(bd)} m</span></div>` +
+      bossInfo(shown, best.lb);
+    const x = card.querySelector(".x");
+    x.onclick = () => { bossSmall = !bossSmall; updateBossCard(list); };
+    x.oncontextmenu = (e) => { e.preventDefault(); bossHidden = best.m.flag; card.style.display = "none"; };
+    card.style.display = "block";
+    return;
+  }
+  if (bossWon && now < bossWon.until) {
+    card.className = "won";
+    card.innerHTML = `<div class="bhead" style="justify-content:center"><span class="bn">Defeated: ${esc(bossWon.m.name)}</span></div>` +
+      (bossWon.m.runes ? `<div class="bmeta"><b>+${fmt(bossWon.m.runes)}</b> runes</div>` : "");
+    card.style.display = "block";
+    return;
+  }
+  card.style.display = "none";
+}
+const kindName = (m) => ({ graces: "Site of Grace", points: "Place", items: "Item", bosses: "Boss" }[m.kind] || "");
+function placePopup() {
+  const m = selected, p = $("popup");
+  if (!m || m.kind === "note" || m.m !== ui.master) { p.style.display = "none"; return; }
+  const [sx, sy] = toScreen(m.x, m.y);
+  const done = m.flag && flagSet.has(m.flag);
+  const state = { graces: done ? "Discovered" : "Not discovered yet", items: done ? "Picked up" : "Not picked up yet",
+    bosses: done ? "Defeated" : "Not defeated yet", points: "" }[m.kind];
+  const icon = m.kind === "items" && m.icon != null ? `<img class="ic" src="icons/${m.icon}.webp">` : "";
+  p.innerHTML = `${icon}<div class="t">${esc(m.name || kindName(m))}</div><div class="k">${kindName(m)}</div>` +
+    (state ? `<div class="${done ? "done" : "open"}">${state}</div>` : "") +
+    `<div class="k">Height ${m.h != null ? Math.round(m.h) : "–"} · Flag ${m.flag || "–"}</div>` +
+    (m.kind === "bosses" ? bossInfo(m, null) : "");
+  p.style.display = "block";
+  const w = p.offsetWidth, h = p.offsetHeight;
+  p.style.left = Math.max(8, Math.min(W - w - 8, sx - w / 2)) + "px";
+  p.style.top = Math.max(60, sy - h - 24) + "px";
+}
+
+// ---------------------------------------------------------------- search
+$("search").addEventListener("input", () => {
+  const q = $("search").value.trim().toLowerCase(), box = $("results");
+  if (q.length < 2) { box.style.display = "none"; return; }
+  const res = [];
+  for (const k of ["graces", "bosses", "points", "items"]) for (const m of markers[k]) {
+    if (m.m === "M10" && !meta.dlc) continue;
+    if (m.name && m.name.toLowerCase().includes(q)) res.push(m);
+    if (res.length > 80) break;
+  }
+  box.innerHTML = "";
+  for (const m of res) {
+    const d = document.createElement("div");
+    const done = m.flag && flagSet.has(m.flag);
+    d.innerHTML = `${esc(m.name)} <small>· ${kindName(m)} · ${MASTER_NAMES[m.m]}${done ? " · ✓" : ""}</small>`;
+    d.onclick = () => { focusMarker(m); box.style.display = "none"; };
+    box.appendChild(d);
+  }
+  box.style.display = res.length ? "block" : "none";
+});
+
+resize();
+boot();

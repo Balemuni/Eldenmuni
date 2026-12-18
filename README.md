@@ -1,0 +1,78 @@
+<img src="web/logo.png" width="120" align="right" alt="">
+
+# Eldenmuni
+
+A live map and status window for *Elden Ring* that sits on your second monitor while you play.
+
+It uses the game's own map, shows where you are, what you've already found and what's still out there, and tells you what a boss is weak to when you walk into its arena. It only reads from the game. Nothing in the game, its files or your save gets changed.
+
+**[Download the latest release](../../releases/latest)**: unzip it, start the game, double-click `Eldenmuni.exe`.
+
+> [!WARNING]
+> **Easy Anti-Cheat has to be off.** Eldenmuni reads the game's memory, and it won't do that while EAC is running (it just tells you EAC is on and waits). Play offline with EAC disabled, for example through Seamless Coop's `ersc_launcher.exe`. Don't use it in the normal online mode. You use it at your own risk.
+
+## What it shows
+
+- **The real in-game map**, uncovered by the map fragments you actually own. The Lands Between, the Underground and, with the DLC, the Realm of Shadow. In caves, catacombs and legacy dungeons it switches to the right map by itself.
+- **Every Site of Grace, boss and item pickup** (about 2,400 of them), marked as done or still open. This comes straight from the game's flags, so it's always your real progress.
+- **Three views**, switched with `V`: everything, only what's still open, or only what you've done. Undiscovered graces are greyed out, living bosses glow red, items still lying around sparkle.
+- **Next open grace, boss and item** with direction and distance, plus a list of what's still open within 1 km.
+- **Boss info** as soon as you're standing at a living boss: its HP live, runes, a level you should roughly be, how much damage it takes from each damage type, which status effects work, its phases and a short tactic. When it dies you get a little banner.
+- **Your character**: level, runes, how many you need for the next level, HP/FP/stamina, flasks, attributes and equipment with the game's icons.
+- **Your inventory** with search and categories.
+- **Lost runes**: after you die, the bloodstain shows up on the map with the amount and how far away it is. It goes away once you pick the runes up.
+- **Co-op**: if you play with someone (Seamless Coop for example), they show up on the map with name, level, HP, distance and a trail, and you get a tab with their stats and gear. If you play alone, none of that shows.
+- Your own notes on the map (right-click), trails, follow mode and a search.
+
+## First start
+
+The first time, Eldenmuni reads the map, graces, items and icons from your own game install. That takes 1 to 2 minutes and happens once (and again after a game patch). No game files come with the download.
+
+The window opens on your second monitor, or on your main one if you only have one. In exclusive fullscreen, clicking into the window minimizes the game. That's just how Windows handles fullscreen. With follow mode on you don't need to click anything.
+
+Windows might say "Windows protected your PC" because the EXE isn't signed. Click "More info" and then "Run anyway".
+
+If it can't find your game, put the path of your `...\ELDEN RING\Game` folder into `app\gamepath.txt`.
+
+Close the window and Eldenmuni shuts itself down after a few minutes.
+
+## Controls
+
+| | |
+|---|---|
+| Mouse wheel | Zoom |
+| Drag | Move the map |
+| `F` | Follow you on/off (click a partner to follow them instead) |
+| `V` | All / Open / Done |
+| Right-click the map | Add a note, right-click it again to delete it |
+| Click a marker | Details |
+
+## What you need
+
+- Windows 10 or 11
+- *Elden Ring* on Steam, current version (tested with `eldenring.exe` 2.7.2.0). Older or newer versions may use different memory layouts and might not connect.
+- Microsoft Edge (comes with Windows). The window is an Edge app window.
+- Easy Anti-Cheat turned off
+
+## Running from source
+
+You need Python 3.10 or newer with Pillow and zstandard.
+
+```powershell
+pip install pillow zstandard
+pythonw companion.py
+```
+
+`python tools\package.py` builds the portable `dist\Eldenmuni.zip` with its own small Python runtime and the launcher EXE.
+
+Under the hood it's a small local web server on `127.0.0.1:47811` and a browser window. On first start it unpacks the game's archives and reads the regulation params, map data, texts, icons and map tiles into `app\cache`. While you play it finds the game's managers by byte pattern and reads positions, stats, inventory, event flags and the enemies loaded around you. It never writes.
+
+## Thanks
+
+The offsets and file formats are based on community work, mainly the [Elden Ring Practice Tool](https://github.com/veeenu/eldenring-practice-tool), [fromsoftware-rs](https://github.com/vswarte/fromsoftware-rs), [SoulsFormats](https://github.com/JKAnderson/SoulsFormats) and [Paramdex](https://github.com/soulsmods/Paramdex).
+
+*Elden Ring* and everything from it belongs to FromSoftware and Bandai Namco. This is a fan project and isn't affiliated with them. Everything you see in the window comes from your own copy of the game.
+
+## License
+
+[MIT](LICENSE)

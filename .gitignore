@@ -1,0 +1,9 @@
+cache/
+dist/
+data/
+graphify-out/
+__pycache__/
+*.pyc
+gamepath.txt
+Start Eldenmuni.cmd
+.graphifyignore
