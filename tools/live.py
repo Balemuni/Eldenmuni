@@ -311,11 +311,11 @@ class Live:
         pg = p.ptr(gdm + 0x8) if gdm else None
         if not pg:
             return None
-        hp = struct.unpack("<3i", p.read(pg + PG_HP, 12))
-        fp = struct.unpack("<3i", p.read(pg + PG_FP, 12))
-        st = struct.unpack("<3i", p.read(pg + PG_ST, 12))
-        attrs = struct.unpack("<8I", p.read(pg + PG_ATTRS, 32))
-        equip = struct.unpack("<22i", p.read(pg + PG_EQUIP, 88))
+        raw = [p.read(pg + o, n) for o, n in ((PG_HP, 12), (PG_FP, 12), (PG_ST, 12), (PG_ATTRS, 32), (PG_EQUIP, 88))]
+        if not all(raw):  # character (re)loading
+            return None
+        hp, fp, st = (struct.unpack("<3i", r) for r in raw[:3])
+        attrs, equip = struct.unpack("<8I", raw[3]), struct.unpack("<22i", raw[4])
         return {
             "name": p.wstr(pg + PG_NAME, 16),
             "level": p.u32(pg + PG_LEVEL), "runes": p.u32(pg + PG_RUNES), "runeMemory": p.u32(pg + PG_RUNEMEM),

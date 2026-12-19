@@ -13,7 +13,8 @@ It uses the game's own map, shows where you are, what you've already found and w
 
 ## What it shows
 
-- **The real in-game map**, uncovered by the map fragments you actually own. The Lands Between, the Underground and, with the DLC, the Realm of Shadow. In caves, catacombs and legacy dungeons it switches to the right map by itself.
+- **The real in-game map**, uncovered by the map fragments you actually own. The Lands Between, the Underground and, with the DLC, the Realm of Shadow.
+- **Cave maps.** The game has no maps for caves, catacombs, tunnels, hero's graves and divine towers, so Eldenmuni draws one from the cave's own walkable area. When you walk in, it switches to the cave's floor plan. Your floor is bright, the floors below are darker and the ones above are see-through. On the world map, the entrance shows what's still inside (a living boss, how many items are left).
 - **Every Site of Grace, boss and item pickup** (about 2,400 of them), marked as done or still open. This comes straight from the game's flags, so it's always your real progress.
 - **Three views**, switched with `V`: everything, only what's still open, or only what you've done. Undiscovered graces are greyed out, living bosses glow red, items still lying around sparkle.
 - **Next open grace, boss and item** with direction and distance, plus a list of what's still open within 1 km.
@@ -22,6 +23,7 @@ It uses the game's own map, shows where you are, what you've already found and w
 - **Your inventory** with search and categories.
 - **Lost runes**: after you die, the bloodstain shows up on the map with the amount and how far away it is. It goes away once you pick the runes up.
 - **Co-op**: if you play with someone (Seamless Coop for example), they show up on the map with name, level, HP, distance and a trail, and you get a tab with their stats and gear. If you play alone, none of that shows.
+- **This session**: how long you've been playing, deaths, runes earned and dropped, and which bosses, items and graces you got since you opened the window.
 - Your own notes on the map (right-click), trails, follow mode and a search.
 
 ## First start

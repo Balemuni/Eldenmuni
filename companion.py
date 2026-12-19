@@ -87,11 +87,10 @@ def poll():
                 players = []
                 for p in pl["list"]:
                     x, y, z = p["local"]
-                    pos = BD.place(aa, bb, cc, x, y, z) if all(map(math.isfinite, (x, y, z))) else None
+                    pos = BD.where(aa, bb, cc, x, y, z) if all(map(math.isfinite, (x, y, z))) else None
                     if pos:
-                        players.append({"name": p["name"], "level": p["level"], "me": p["me"], "hp": p["hp"],
-                                        "m": pos[0], "x": pos[1], "y": pos[2], "h": pos[3], "a": p["angle"],
-                                        "attrs": p.get("attrs"), "equip": p.get("equip")})
+                        players.append({"name": p["name"], "level": p["level"], "me": p["me"], "hp": p["hp"], **pos,
+                                        "a": p["angle"], "attrs": p.get("attrs"), "equip": p.get("equip")})
             upd = {"connected": True, "players": players, "map": pl["map"] if pl else None, "t": now}
             if now - last_stats > 0.5:
                 upd["stats"] = lv.stats()
@@ -104,10 +103,9 @@ def poll():
                 live_b = []
                 for eid, b in lv.bosses(sets, boss_ids).items():
                     x, y, z = b["local"]
-                    pos = BD.place(aa, bb, cc, x, y, z) if all(map(math.isfinite, (x, y, z))) else None
+                    pos = BD.where(aa, bb, cc, x, y, z) if all(map(math.isfinite, (x, y, z))) else None
                     if pos:
-                        live_b.append({"id": eid, "npc": b["npc"], "hp": b["hp"], "max": b["max"],
-                                       "m": pos[0], "x": pos[1], "y": pos[2], "h": pos[3]})
+                        live_b.append({"id": eid, "npc": b["npc"], "hp": b["hp"], "max": b["max"], **pos})
                 upd["bossesLive"] = live_b
                 last_boss = now
             if players is not None:
@@ -130,10 +128,14 @@ def poll():
             with lock:
                 state.update(upd)
             time.sleep(0.1)
-        except Exception as e:  # game closed or loading: retry
-            with lock:
-                state.update(connected=False, error=str(e))
-            lv.p = None
+        except Exception as e:  # half-loaded data: retry; re-attach (full AOB scan) only if the game is gone
+            if repr(e) != state.get("error"):  # log each distinct error once, not once a second
+                print("poll:", repr(e))
+            state["error"] = repr(e)
+            if not (lv.p and lv.p.alive()):
+                lv.p = None
+                with lock:
+                    state["connected"] = False
             time.sleep(1)
 
 
@@ -288,9 +290,11 @@ class Server(ThreadingHTTPServer):
 
 def main():
     import ctypes
-    if sys.stdout is None:  # pythonw: keep a log
+    if sys.stdout is None:  # pythonw: keep a log (started fresh once it passes 2 MB)
         os.makedirs(os.path.join(ROOT, "cache"), exist_ok=True)
-        sys.stdout = sys.stderr = open(os.path.join(ROOT, "cache", "companion.log"), "a", buffering=1)
+        log = os.path.join(ROOT, "cache", "companion.log")
+        big = os.path.isfile(log) and os.path.getsize(log) > 2_000_000
+        sys.stdout = sys.stderr = open(log, "w" if big else "a", buffering=1)
     try:
         srv = Server(("127.0.0.1", PORT), H)
     except OSError:  # already running: just open another window

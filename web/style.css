@@ -41,6 +41,10 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 #popup .done { color: #8fbf6a; }
 #popup .open { color: #d6a04a; }
 #popup .binfo { margin-top: 8px; max-width: 420px; }
+#popup .dinfo { margin-top: 6px; font-size: 14px; line-height: 1.5; }
+#popup .dinfo button { margin-top: 8px; width: 100%; padding: 6px; background: #2a2114; color: var(--gold2); border: 1px solid var(--gold);
+  font: inherit; cursor: pointer; }
+#popup .dinfo button:hover { background: #3a2d18; }
 
 /* boss card: appears when you or your partner stand at a living boss */
 #bosscard { position: absolute; top: 96px; left: 50%; transform: translateX(-50%); width: min(560px, 92%); display: none;
@@ -107,8 +111,8 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .pl .d { color: var(--muted); font-size: 13px; }
 .pl .bar { height: 10px; width: 220px; }
 .muted { color: var(--muted); font-size: 14px; }
-#prog div { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid #221d14; font-size: 15px; }
-#prog b { color: var(--gold2); font-weight: normal; }
+#prog div, #sess div { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid #221d14; font-size: 15px; }
+#prog b, #sess b { color: var(--gold2); font-weight: normal; }
 #nearby div { display: flex; align-items: center; gap: 8px; padding: 4px 2px; border-bottom: 1px solid #221d14; cursor: pointer; font-size: 14px; }
 #nearby div:hover { background: rgba(201, 169, 92, .08); }
 #nearby img { width: 22px; height: 22px; object-fit: contain; }

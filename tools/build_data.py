@@ -59,6 +59,19 @@ def place(aa, bb, cc, x, y, z, tier=0, depth=0):
     return r
 
 
+# caves, catacombs, tunnels, hero's graves, divine towers, sewers (+ DLC 40-43): own floor-plan map instead of the
+# world map (the game has no map for them and their contents would sit on the surface above)
+DUNGEON_AA = {30, 31, 32, 34, 35, 39, 40, 41, 42, 43}
+
+
+def where(aa, bb, cc, x, y, z, tier=0):
+    """{m, x, y, h}: dungeons in their own frame (map id key, 1 px = 1 m, north up), the rest on the master maps."""
+    if aa in DUNGEON_AA:
+        return {"m": "m%02d_%02d_%02d" % (aa, bb, cc), "x": round(x, 1), "y": round(-z, 1), "h": round(y, 1)}
+    pos = place(aa, bb, cc, x, y, z, tier)
+    return pos and {"m": pos[0], "x": pos[1], "y": pos[2], "h": pos[3]}
+
+
 def parse_mapid(s):
     p = s[1:].split("_")
     return [int(v) for v in p]
@@ -117,12 +130,11 @@ def graces():
             continue
         aa, bb, cc = b[0x20], b[0x21], b[0x22]
         x, y, z = struct.unpack_from("<3f", b, 0x24)
-        pos = place(aa, bb, cc, x, y, z)
+        pos = where(aa, bb, cc, x, y, z)
         if not pos:
             continue
         tid = struct.unpack_from("<i", b, 0x30)[0]
-        out.append({"t": "grace", "id": rid, "flag": flag, "name": text("PlaceName", tid) or "Site of Grace",
-                    "m": pos[0], "x": pos[1], "y": pos[2], "h": pos[3],
+        out.append({"t": "grace", "id": rid, "flag": flag, "name": text("PlaceName", tid) or "Site of Grace", **pos,
                     "entity": struct.unpack_from("<I", b, 8)[0]})
     return out
 
@@ -135,7 +147,7 @@ def map_points():
         area_icon = b[0x10] & 1
         aa, bb, cc = b[0x20], b[0x21], b[0x22]
         x, y, z = struct.unpack_from("<3f", b, 0x24)
-        pos = place(aa, bb, cc, x, y, z)
+        pos = where(aa, bb, cc, x, y, z)
         if not pos:
             continue
         name = None
@@ -146,7 +158,7 @@ def map_points():
                 if name:
                     break
         out.append({"t": "region" if area_icon else "poi", "id": rid, "flag": flag, "icon": icon,
-                    "name": name, "m": pos[0], "x": pos[1], "y": pos[2], "h": pos[3]})
+                    "name": name, **pos})
     return out
 
 
@@ -156,11 +168,10 @@ def place_names():
         tid = struct.unpack_from("<i", b, 8)[0]
         aa, bb, cc = b[0x10], b[0x11], b[0x12]
         x, y, z = struct.unpack_from("<3f", b, 0x14)
-        pos = place(aa, bb, cc, x, y, z)
+        pos = where(aa, bb, cc, x, y, z)
         name = text("PlaceName", tid)
         if pos and name:
-            out.append({"t": "label", "id": rid, "piece": struct.unpack_from("<i", b, 4)[0], "name": name,
-                        "m": pos[0], "x": pos[1], "y": pos[2]})
+            out.append({"t": "label", "id": rid, "piece": struct.unpack_from("<i", b, 4)[0], "name": name, **pos})
     return out
 
 
@@ -262,13 +273,13 @@ def items(maps):
             nxt += 1
             if nxt - lot > 8:
                 break
-        pos = place(aa, bb, cc, x, y, z, tier)
+        pos = where(aa, bb, cc, x, y, z, tier)
         if not pos or not names:
             continue
         cat = struct.unpack_from("<i", b, 0x20)[0]
         icon = item_icon(cat, struct.unpack_from("<i", b, 0)[0])
         out.append({"t": "item", "id": lot, "flag": flag, "name": ", ".join(names), "cat": cat, "icon": icon,
-                    "m": pos[0], "x": pos[1], "y": pos[2], "h": pos[3]})
+                    **pos})
     return out
 
 
@@ -282,7 +293,7 @@ def bosses():
         aa, bb, cc = b[0x54], b[0x55], b[0x56]
         if not flag or (x == 0 and z == 0):
             continue
-        pos = place(aa, bb, cc, x, y, z)
+        pos = where(aa, bb, cc, x, y, z)
         if not pos:
             continue
         key = "m%02d_%02d_%02d_00" % (aa, bb, cc)
@@ -302,8 +313,7 @@ def bosses():
                         name = npc[v]
                         break
             i = ev.find(needle, i + 1)
-        out.append({"t": "boss", "id": rid, "flag": flag, "name": name, "m": pos[0], "x": pos[1], "y": pos[2],
-                    "h": pos[3]})
+        out.append({"t": "boss", "id": rid, "flag": flag, "name": name, **pos})
     return out
 
 
@@ -356,6 +366,46 @@ def boss_stats(data):
             if k in st:
                 bo[k] = st[k]
 
+def dungeons(data, maps, OUT):
+    """Per dungeon: floor plan from its navmesh (the walkable surface) -> data/dun_<key>.json, plus name and where
+    its entrance is on the world map (the map point with the same name, else the projected middle)."""
+    import hkt
+    entrance = {p["name"]: p for p in data["points"] if p["name"] and p["m"][0] == "M"}
+    out = []
+    for mp in sorted(m for m in maps if int(m[1:3]) in DUNGEON_AA):
+        aa, bb, cc, _ = parse_mapid(mp)
+        raw = A.read("/map/m%02d/%s/%s.nvmhktbnd.dcx" % (aa, mp, mp))
+        if raw is None:
+            continue
+        V, F = [], []
+        for _, blob in A.bnd4_entries(A.dcx(raw)):
+            try:
+                mesh = hkt.navmesh(blob)
+            except Exception as e:  # odd entry (cost/clearance-only meshes): skip, keep the rest
+                print("navmesh skip", mp, e, file=sys.stderr)
+                continue
+            if mesh:
+                base = len(V)
+                V += [(round(x, 1), round(-z, 1), round(y, 1)) for x, y, z in mesh[0]]
+                F += [[base + i for i in f] for f in mesh[1]]
+        if not F:
+            continue
+        F.sort(key=lambda f: sum(V[i][2] for i in f) / len(f))  # low floors first, upper floors drawn on top
+        xs, ys, hs = [v[0] for v in V], [v[1] for v in V], [v[2] for v in V]
+        key = mp[:9]
+        name = text("PlaceName", aa * 10000 + bb * 100 + cc) or text("PlaceName", aa * 1000 + bb * 10) or key
+        e = entrance.get(name)
+        if e:
+            ow = (e["m"], e["x"], e["y"])
+        else:
+            ow = place(aa, bb, cc, (min(xs) + max(xs)) / 2, sum(hs) / len(hs), -(min(ys) + max(ys)) / 2)
+        json.dump({"v": [c for v in V for c in v], "f": F},
+                  open(os.path.join(OUT, "dun_%s.json" % key), "w"), separators=(",", ":"))
+        out.append({"key": key, "name": name, "b": [min(xs), min(ys), max(xs), max(ys)],
+                    "ow": list(ow[:3]) if ow else None})
+    return out
+
+
 def main(OUT, lang):
     global T
     T = G.fmg_texts(lang)
@@ -365,6 +415,7 @@ def main(OUT, lang):
     data = {"graces": graces(), "points": map_points(), "labels": place_names(), "bosses": bosses(),
             "items": items(maps)}
     boss_stats(data)
+    data["dungeons"] = dungeons(data, maps, OUT)
     # unnamed bosses: name after nearest grace
     for bo in data["bosses"]:
         if not bo["name"]:

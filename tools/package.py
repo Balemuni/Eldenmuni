@@ -17,7 +17,7 @@ PYDS = ["_ctypes", "_socket", "select", "unicodedata", "pyexpat", "_elementtree"
 DLLS = ["libffi-7.dll", "libcrypto-1_1.dll"]
 APP_FILES = ["companion.py"] + ["tools/%s.py" % m for m in
                                 ("archive", "build_data", "build_icons", "build_mapicons", "deaths", "gamedata",
-                                 "gamepath", "live", "mem", "setup", "tiles")]
+                                 "gamepath", "hkt", "live", "mem", "setup", "tiles")]
 WEB_FILES = ["index.html", "app.js", "style.css", "logo.png", "favicon.png", "bosstips.json"]
 PIL_SKIP = ("_avif", "_imagingcms", "_imagingft", "_imagingmath", "_imagingmorph", "_imagingtk")
 
@@ -68,7 +68,10 @@ What it shows
 - Lost runes after death: bloodstain on the map with amount and distance.
 - Boss card when you stand at a living boss: live HP, runes, recommended level,
   damage types, status resistances, phases and tactics.
-- Underground, caves, catacombs and legacy dungeons: the map switches automatically.
+- Caves, catacombs, tunnels and divine towers get their own floor plan (the game has
+  no map for them); on the world map the entrance shows what's still inside.
+- Underground and legacy dungeons: the map switches automatically.
+- This session: play time, deaths, runes earned/dropped, new bosses/items/graces.
 - Right-click the map = own note, right-click it again = delete.
   Mouse wheel = zoom, drag = move, F = follow on/off.
 
@@ -88,7 +91,7 @@ def stdlib_zip(path):
                                    excludes=["tkinter", "test", "unittest", "pydoc", "numpy", "cryptography", "cffi",
                                              "IPython", "olefile", "defusedxml", "typing_extensions"])
     mf.run_script(os.path.join(ROOT, "companion.py"))
-    for extra in ("build_data", "build_icons", "build_mapicons", "setup", "gamepath", "tiles", "deaths"):
+    for extra in ("build_data", "build_icons", "build_mapicons", "setup", "gamepath", "tiles", "deaths", "hkt"):
         mf.import_hook(extra)
     for extra in ("PIL.Image", "PIL.DdsImagePlugin", "PIL.WebPImagePlugin", "PIL.PngImagePlugin", "zstandard",
                   "encodings", "webbrowser", "xml.etree.ElementTree", "ctypes.wintypes", "http.server", "winreg",
