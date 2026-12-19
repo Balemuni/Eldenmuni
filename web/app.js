@@ -3,11 +3,14 @@ const report = (msg) => { try { fetch("/api/log", { method: "POST", body: String
 window.addEventListener("error", (e) => report(`${e.message} @ ${e.filename}:${e.lineno}`));
 window.addEventListener("unhandledrejection", (e) => report("promise: " + (e.reason && (e.reason.stack || e.reason))));
 function fatal(msg) { // never hang silently: show the reason on the start screen
-  $("loading").style.display = "flex"; $("lstep").className = "bad"; $("lstep").textContent = msg;
+  $("loading").style.display = "flex"; startTips(); $("lstep").className = "bad"; $("lstep").textContent = msg;
 }
 // Eldenmuni: map + status, synced live from the running game via /api/state.
 
 const MAP_PX = 10496;
+// painted part of each map; the rest of the tile grid is flat filler the game never scrolls to (measured from the tiles)
+const MAP_BOUNDS = { M00: [0, 0, 9644, 9118] };
+const bounds = (m) => MAP_BOUNDS[m] || [0, 0, MAP_PX, MAP_PX];
 const MASTER_NAMES = { M00: "The Lands Between", M01: "Underground", M10: "Realm of Shadow" };
 const CAT_COLOR = { 1: "#e8d49a", 2: "#d9893f", 3: "#8fb4d9", 4: "#c77fd6", 5: "#7fd6b4" };
 const ALL = 0xFFFFFFFF;
@@ -62,14 +65,38 @@ const ready = (i) => i && i.complete && !i.bad && i.naturalWidth > 0;
 const sprite = (n) => img("sprites/" + n + ".png");
 
 // ---------------------------------------------------------------- data
+// loading screen tips, shown the way the game shows its own: a title and a few lines
+const TIPS = [
+  ["Follow", "The map follows you on its own. Press F to stop it, or click your co-op partner to follow them instead."],
+  ["Open and done", "Press V to switch between everything, only what you still have to find, and only what you've already done."],
+  ["Item filter", "Looking for Golden Seeds or Smithing Stones? Pick one kind of item above the map and only those stay on it."],
+  ["Caves", "Caves, catacombs and tunnels have no map in the game. Walk in and Eldenmuni switches to the cave's floor plan."],
+  ["Journal", "Every boss by region with a level to aim for, and every cave with how many of its items you have."],
+  ["Lost runes", "After a death the bloodstain shows up on the map, with the runes in it and how far away it is."],
+  ["Notes", "Right-click the map to leave a mark. Right-click it again to take it away."],
+  ["Explored", "Turn on Explored and everything this character has never set foot in gets darker."],
+  ["Phone", "The Phone button at the top of the side panel puts the map on a phone or tablet in the same Wi-Fi."],
+];
+let tipTimer = null;
+function startTips() {
+  if (tipTimer) return;
+  let i = Math.floor(Math.random() * TIPS.length);
+  const show = () => {
+    const box = document.querySelector("#loading .ltip");
+    box.classList.add("fade");
+    setTimeout(() => { $("ltipt").textContent = TIPS[i][0]; $("ltipd").textContent = TIPS[i][1]; box.classList.remove("fade"); i = (i + 1) % TIPS.length; }, tipTimer ? 800 : 0);
+  };
+  show(); tipTimer = setInterval(show, 9000);
+}
 async function boot() {
+  startTips();
   let waited = false;
   for (;;) {
     try {
       const s = await (await fetch("/api/state", { signal: AbortSignal.timeout(15000) })).json();
       if (s.setup && s.setup.ready) break;
       waited = true;
-      $("loading").style.display = "flex";
+      $("loading").style.display = "flex"; startTips();
       $("lstep").textContent = (s.setup && s.setup.step) || "Starting…";
       $("lstep").className = s.setup && s.setup.error ? "bad" : "";
     } catch (e) {
@@ -81,7 +108,7 @@ async function boot() {
     await new Promise((r) => setTimeout(r, 700));
   }
   if (waited) { location.reload(); return; } // first start: reload so every icon is there
-  $("loading").style.display = "none";
+  $("loading").style.display = "none"; clearInterval(tipTimer);
   load().catch((e) => { fatal("Loading failed: " + e.message); report("load: " + (e.stack || e)); });
 }
 async function load() {
@@ -176,7 +203,7 @@ async function poll() {
     updateCoopCards();
     const me = myPlayer();
     syncDungBtn(me);
-    if (me && s.stats) explore(s.stats.name, me);
+    syncFog(s.explored);
     if (s.lan) syncLan(s.lan);
     for (const p of s.players || []) {
       const t = trails.get(p.name) || []; const l = t[t.length - 1];
@@ -892,9 +919,14 @@ function frame() {
     drawn = [];
     if (isDung(ui.master)) drawDungeon();
     else {
+      const [bx0, by0, bx1, by1] = bounds(ui.master);
+      ui.cx = Math.max(bx0, Math.min(bx1, ui.cx)); ui.cy = Math.max(by0, Math.min(by1, ui.cy)); // no panning into the void
+      const [sx0, sy0] = toScreen(bx0, by0), [sx1, sy1] = toScreen(bx1, by1);
+      ctx.save(); ctx.beginPath(); ctx.rect(sx0, sy0, sx1 - sx0, sy1 - sy0); ctx.clip();
       const zz = pickZ();
       drawPyr(6); // whole-map base, always cached
       if (zz < 6) { if (zz < 4) drawPyr(Math.min(6, zz + 2)); drawPyr(zz); }
+      ctx.restore();
     }
     const z = ui.scale;
     const pad = 40;
@@ -1336,17 +1368,17 @@ function renderJournal(force) {
   $("jrlist").innerHTML = html || '<div class="muted">Nothing left here.</div>';
 }
 
-// ---------------------------------------------------------------- explored ground, per character, kept across sessions
+// ---------------------------------------------------------------- explored ground (recorded by the server, per character)
 const FOG_R = 3; // brush radius in cells
-let fogWho = null, fog = {}, fogSave = 0;
-const fogCell = (m) => isDung(m) ? 4 : 16; // metres per cell
+let fogWho = null, fog = {};
+const fogCell = (m) => isDung(m) ? 4 : 16; // metres per cell, same as tools/explored.py
 function fogMap(m) {
   if (fog[m]) return fog[m];
   let ox = 0, oy = 0, w = MAP_PX, h = MAP_PX;
   if (isDung(m)) { const d = DUNG[m]; if (!d) return null; [ox, oy] = [d.b[0] - 40, d.b[1] - 40]; w = d.b[2] - d.b[0] + 80; h = d.b[3] - d.b[1] + 80; }
   const c = fogCell(m), cv2 = document.createElement("canvas");
   cv2.width = Math.ceil(w / c); cv2.height = Math.ceil(h / c);
-  return (fog[m] = { cells: new Set(), cv: cv2, ox, oy, c });
+  return (fog[m] = { n: 0, busy: false, cv: cv2, ox, oy, c, seeded: new Set() });
 }
 const BRUSH = (() => {
   const b = document.createElement("canvas"); b.width = b.height = 32;
@@ -1356,26 +1388,31 @@ const BRUSH = (() => {
 })();
 function fogPaint(f, k) {
   const cx = Math.floor(k / 65536) - 32768, cy = (k % 65536) - 32768;
-  const px = cx - f.ox / f.c, py = cy - f.oy / f.c;
-  f.cv.getContext("2d").drawImage(BRUSH, px - FOG_R, py - FOG_R, FOG_R * 2 + 1, FOG_R * 2 + 1);
+  f.cv.getContext("2d").drawImage(BRUSH, cx - f.ox / f.c - FOG_R, cy - f.oy / f.c - FOG_R, FOG_R * 2 + 1, FOG_R * 2 + 1);
 }
-function explore(who, me) {
-  if (who !== fogWho) {
-    fogWho = who; fog = {};
-    const saved = (JSON.parse(localStorage.getItem("erc-fog") || "{}"))[who] || {};
-    for (const [m, arr] of Object.entries(saved)) { const f = fogMap(m); if (f) for (const k of arr) { f.cells.add(k); fogPaint(f, k); } }
+// a character played before Eldenmuni: what the game's flags say you found counts as explored too
+const SEED_R = { graces: 140, bosses: 70, items: 35 }; // metres
+function fogSeed(f, m) {
+  const g = f.cv.getContext("2d");
+  for (const k of ["graces", "bosses", "items"]) for (const x of markers[k]) {
+    if (x.m !== m || !x.flag || f.seeded.has(x.flag) || !flagSet.has(x.flag)) continue;
+    f.seeded.add(x.flag);
+    const r = SEED_R[k] / f.c;
+    g.drawImage(BRUSH, (x.x - f.ox) / f.c - r, (x.y - f.oy) / f.c - r, 2 * r, 2 * r);
   }
-  const f = fogMap(me.m);
-  if (!f) return;
-  const k = (Math.floor(me.x / f.c) + 32768) * 65536 + (Math.floor(me.y / f.c) + 32768);
-  if (f.cells.has(k)) return;
-  f.cells.add(k); fogPaint(f, k); dirty = true;
-  if (!fogSave) fogSave = setTimeout(() => { // a few writes a minute, not one per step
-    fogSave = 0;
-    const all = JSON.parse(localStorage.getItem("erc-fog") || "{}");
-    all[fogWho] = Object.fromEntries(Object.entries(fog).map(([m, x]) => [m, [...x.cells]]));
-    try { localStorage.setItem("erc-fog", JSON.stringify(all)); } catch (e) { report("fog save: " + e); }
-  }, 8000);
+}
+function syncFog(ex) { // fetch only the cells added since the last fetch, for the map on screen
+  if (!ex || !ui.fog) return;
+  if (ex.who !== fogWho) { fogWho = ex.who; fog = {}; }
+  const m = ui.master, f = fogMap(m), n = ex.n[m] || 0;
+  if (f && f.seedT !== flagsT) { f.seedT = flagsT; fogSeed(f, m); dirty = true; }
+  if (!f || f.busy || n <= f.n) return;
+  f.busy = true;
+  fetch(`/api/explored?who=${encodeURIComponent(fogWho)}&m=${encodeURIComponent(m)}&from=${f.n}`).then((r) => r.json()).then((cells) => {
+    if (fog[m] !== f) return; // character changed meanwhile
+    for (const k of cells) fogPaint(f, k);
+    f.n += cells.length; dirty = true;
+  }).catch((e) => report("explored: " + e)).finally(() => { f.busy = false; });
 }
 let fogTmp = null;
 function drawFog() { // dim everything this character has not walked through; the walked part stays clear with soft edges

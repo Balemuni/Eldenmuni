@@ -24,7 +24,10 @@ class Deaths:
 
     def _save(self):
         if self.path:
-            json.dump(self.data, open(self.path, "w"))
+            tmp = self.path + ".tmp"  # temp file + replace: a crash mid-write must not wipe the stain
+            with open(tmp, "w") as f:
+                json.dump(self.data, f)
+            os.replace(tmp, self.path)
 
     @staticmethod
     def _spot(hist):

@@ -261,6 +261,17 @@ class Live:
                     break
         return out
 
+    @staticmethod
+    def _area(blk):
+        """Map block -> comparable area: the open world (m60/m61 tiles) is one area, everything else its own block.
+        None for 0xFFFFFFFF / garbage (non-character entries the shape scan can pick up)."""
+        if blk in (None, 0xFFFFFFFF):
+            return None
+        aa, bb = blk >> 24, (blk >> 16) & 0xFF
+        if aa in (60, 61):
+            return aa
+        return (aa, bb, (blk >> 8) & 0xFF) if 10 <= aa <= 59 else None
+
     def bosses(self, sets, wanted, near=0):
         """Loaded boss characters: {entity: {npc, hp, max, local xyz}} for entity ids in `wanted`.
         With near > 0 every other living non-player character within `near` metres is added too,
@@ -275,6 +286,7 @@ class Live:
         if not local or not mphys:
             return {}
         lx, ly, lz = struct.unpack("<3f", local)
+        mine = self._area(p.u32(main + CHR_BLOCK))
         cap = p.u32(wcm + WCM_PLAYER_SET_CAP) or 0
         arr = p.ptr(wcm + WCM_PLAYER_SET)
         players = {main} | ({p.ptr(arr + i * 0x10) for i in range(min(cap, 8))} if arr else set())
@@ -289,6 +301,10 @@ class Live:
                 boss = eid in wanted
                 if (not boss and not near) or (eid in out if boss else c in out):
                     continue
+                # only characters of the map block you are in: a cave next to you is loaded too, and its
+                # enemies would otherwise show up on the surface (verified at Gaol Cave, 2026-12-19)
+                if mine is None or self._area(p.u32(c + CHR_BLOCK)) != mine:
+                    continue
                 phys = self._phys(c)[0]  # position first: most characters are out of range, skip their HP reads
                 if not phys:
                     continue
@@ -296,7 +312,7 @@ class Live:
                 if not boss and dx * dx + dy * dy + dz * dz > near * near:
                     continue
                 hp = self._hp(c)
-                if not hp or hp[1] <= (0 if boss else 1) or (not boss and hp[0] <= 0):
+                if not hp or not (0 < hp[1] <= 3_000_000 and 0 <= hp[0] <= hp[1]) or (not boss and hp[0] <= 0):
                     continue
                 out[eid if boss else c] = {"npc": p.i32(c + CHR_NPCPARAM), "hp": hp[0], "max": hp[1], "boss": boss,
                                            "local": [lx + dx, ly + dy, lz + dz]}

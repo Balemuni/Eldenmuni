@@ -4,7 +4,7 @@ Reads the game read-only (files + process memory). Serves http://127.0.0.1:47811
 """
 import json, math, os, socket, subprocess, sys, threading, time
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -13,11 +13,13 @@ import tiles as T  # noqa: E402
 import build_data as BD  # noqa: E402
 import setup as SETUP  # noqa: E402
 import deaths as DEATHS  # noqa: E402
+import explored as EXPLORED  # noqa: E402
 
 WEB = os.path.join(ROOT, "web")
 GEN = SETUP.GEN  # extracted from the player's own game: data/, icons/, sprites/
 PORT = 47811
 META = MARKERS = ALL_FLAGS = None
+EX = None  # explored ground, see tools/explored.py
 
 last_client = [time.time()]
 state = {"connected": False, "players": None, "stats": None, "flags": [], "owned": {}, "t": 0, "flagsT": 0,
@@ -68,7 +70,11 @@ def poll():
     lv = L.Live()
     global DT
     dt = DT = DEATHS.Deaths(os.path.join(ROOT, "cache", "deaths.json"))
-    last_flags = last_stats = last_boss = last_sets = 0
+    global EX
+    EX = EXPLORED.Explored(os.path.join(ROOT, "cache", "explored.json"))
+    last_flags = last_stats = last_boss = last_sets = last_save = 0
+    who = None
+    last_sent = None
     sets = []
     boss_ids = {b["flag"] for b in MARKERS["bosses"]}
     for b in MARKERS["bosses"]:  # multi-part bosses (Fire Giant ...): neighbour entity ids of the same fight
@@ -98,7 +104,17 @@ def poll():
             if now - last_stats > 0.5:
                 upd["stats"] = lv.stats()
                 runes = upd["stats"]["runes"] if upd["stats"] else None
+                who = upd["stats"]["name"] if upd["stats"] else who
                 last_stats = now
+            me = next((p for p in players or [] if p["me"]), None)
+            if me and who:
+                with lock:
+                    EX.add(who, me["m"], me["x"], me["y"])
+                upd["explored"] = {"who": who, "n": EX.counts(who)}
+            if now - last_save > 30:
+                with lock:
+                    EX.save()
+                last_save = now
             if players is not None and now - last_boss > 0.5:
                 if now - last_sets > 10 or not sets:
                     sets, last_sets = lv.chr_sets(), now
@@ -124,7 +140,11 @@ def poll():
                         if fl.get(int(flag)):
                             mask |= 1 << int(bit)
                     owned[m] = "%08x" % mask
-                upd.update(flags=[f for f, v in fl.items() if v], owned=owned, flagsT=now, inventory=lv.inventory())
+                on, inv = [f for f, v in fl.items() if v], lv.inventory()
+                upd["owned"] = owned
+                if (on, inv) != last_sent:  # clients re-fetch flags/inventory only when something changed
+                    last_sent = (on, inv)
+                    upd.update(flags=on, flagsT=now, inventory=inv)
                 for m, mask in owned.items():
                     if (m != "M10" or META["dlc"]) and warmed.get(m) != mask:
                         warmed[m] = mask
@@ -249,6 +269,11 @@ class H(SimpleHTTPRequestHandler):
             except Exception:
                 data = None
             return self.send_bytes(data)
+        if path == "/api/explored":  # ?who=&m=&from=n: cells added since n (lists only grow)
+            q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+            with lock:
+                cells = EX.cells(q.get("who", ""), q.get("m", ""), int(q.get("from", 0) or 0)) if EX else []
+            return self.send_json(cells)
         if path == "/api/levels":
             return self.send_json(TILES.info())
         return super().do_GET()
@@ -371,6 +396,9 @@ def main():
         threading.Timer(0.5, open_window).start()
     print("Eldenmuni on http://127.0.0.1:%d" % PORT)
     srv.serve_forever()
+    if EX:  # window closed: keep the last half minute of walking too
+        with lock:
+            EX.save()
 
 
 if __name__ == "__main__":

@@ -21,8 +21,8 @@ It uses the game's own map, shows where you are, what you've already found and w
 - **Next open grace, boss and item** with direction and distance, plus a list of what's still open within 1 km.
 - **Journal**: every boss sorted by region in the order you'd usually get there, with a rough level and the runes it drops. Every cave, catacomb and tunnel with its boss and how many items you've picked up, like "Tombsward Cave 2 / 6". Click a line and the map jumps there.
 - **Merchants and NPCs**: every merchant (Kalé, the nomadic ones, the twin maiden husks and so on) on the map, and the spots where each character can show up during their quest.
-- **Enemies around you** as small red dots, with a health ring once you've hit them. Handy in caves.
-- **Explored ground.** Eldenmuni remembers where each of your characters has walked, across sessions. Turn on "Explored" and everything you haven't been to yet gets darker.
+- **Enemies around you** as small red dots, with a health ring once you've hit them. Only the ones in the area you're in, so a cave next to you doesn't spill its enemies onto the surface.
+- **Explored ground.** Eldenmuni remembers where each of your characters has walked, across sessions. Turn on "Explored" and everything you haven't been to yet gets darker. For a character you played before installing this, the area around every grace you've found, item you've picked up and boss you've beaten counts as explored too.
 - **Boss info** as soon as you're standing at a living boss: its HP live, runes, a level you should roughly be, how much damage it takes from each damage type, which status effects work, its phases and a short tactic. When it dies you get a little banner.
 - **Your character**: level, runes, how many levels the runes you carry would buy and how many you still need for the next one, HP/FP/stamina, flasks, attributes and equipment with the game's icons.
 - **Your inventory** with search and categories.
@@ -39,6 +39,8 @@ The first time, Eldenmuni reads the map, graces, items and icons from your own g
 The window opens on your second monitor, or on your main one if you only have one. In exclusive fullscreen, clicking into the window minimizes the game. That's just how Windows handles fullscreen. With follow mode on you don't need to click anything.
 
 Windows might say "Windows protected your PC" because the EXE isn't signed. Click "More info" and then "Run anyway".
+
+Your notes, settings, explored ground and the last bloodstain are kept in `app\cache`. To update, unzip the new version over the old folder and they stay.
 
 If it can't find your game, put the path of your `...\ELDEN RING\Game` folder into `app\gamepath.txt`.
 
@@ -74,7 +76,7 @@ pythonw companion.py
 
 `python tools\package.py` builds the portable `dist\Eldenmuni.zip` with its own small Python runtime and the launcher EXE.
 
-Under the hood it's a small local web server on `127.0.0.1:47811` and a browser window. On first start it unpacks the game's archives and reads the regulation params, map data, texts, icons and map tiles into `app\cache`. While you play it finds the game's managers by byte pattern and reads positions, stats, inventory, event flags and the enemies loaded around you. It never writes.
+Under the hood it's a small local web server on `127.0.0.1:47811` and a browser window. The phone view is a second listener on port 47813 that only answers read requests, and only while you have it turned on. On first start it unpacks the game's archives and reads the regulation params, map data, texts, icons and map tiles into `app\cache`. While you play it finds the game's managers by byte pattern and reads positions, stats, inventory, event flags and the enemies loaded around you. It never writes.
 
 ## Thanks
 

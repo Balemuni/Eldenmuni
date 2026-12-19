@@ -17,7 +17,7 @@ PYDS = ["_ctypes", "_socket", "select", "unicodedata", "pyexpat", "_elementtree"
 DLLS = ["libffi-7.dll", "libcrypto-1_1.dll"]
 APP_FILES = ["companion.py"] + ["tools/%s.py" % m for m in
                                 ("archive", "build_data", "build_icons", "build_mapicons", "deaths", "gamedata",
-                                 "gamepath", "hkt", "live", "mem", "setup", "tiles")]
+                                 "gamepath", "hkt", "live", "mem", "setup", "tiles", "explored")]
 WEB_FILES = ["index.html", "app.js", "style.css", "logo.png", "favicon.png", "bosstips.json"]
 PIL_SKIP = ("_avif", "_imagingcms", "_imagingft", "_imagingmath", "_imagingmorph", "_imagingtk")
 
@@ -77,6 +77,8 @@ What it shows
   merchants and NPC spots. Click a line to jump there on the map.
 - Merchants and NPCs on the map, enemies around you with their health.
 - "Explored": darkens what the loaded character hasn't walked through yet.
+- Update: unzip the new version over the old folder. Notes, settings and explored
+  ground are in app\cache and stay.
 - Level calculator: how many levels your runes buy, how many runes are missing.
 - Phone / tablet: "Phone" button at the top right of the side panel. Off by default.
   When on, any device in your Wi-Fi can open the map (read-only). Windows asks once
@@ -100,7 +102,7 @@ def stdlib_zip(path):
                                    excludes=["tkinter", "test", "unittest", "pydoc", "numpy", "cryptography", "cffi",
                                              "IPython", "olefile", "defusedxml", "typing_extensions"])
     mf.run_script(os.path.join(ROOT, "companion.py"))
-    for extra in ("build_data", "build_icons", "build_mapicons", "setup", "gamepath", "tiles", "deaths", "hkt"):
+    for extra in ("build_data", "build_icons", "build_mapicons", "setup", "gamepath", "tiles", "deaths", "hkt", "explored"):
         mf.import_hook(extra)
     for extra in ("PIL.Image", "PIL.DdsImagePlugin", "PIL.WebPImagePlugin", "PIL.PngImagePlugin", "zstandard",
                   "encodings", "webbrowser", "xml.etree.ElementTree", "ctypes.wintypes", "http.server", "winreg",

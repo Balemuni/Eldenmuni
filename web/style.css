@@ -128,12 +128,23 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 #brand span, #loading .brand { font-size: 26px; letter-spacing: .22em; text-transform: uppercase;
   background: linear-gradient(#fff1c4, #c9a95c 60%, #8a6a2c); -webkit-background-clip: text; color: transparent; }
 #loading { position: fixed; inset: 0; z-index: 10; display: none; flex-direction: column; align-items: center;
-  justify-content: center; gap: 14px; background: radial-gradient(#1b160e, #070604 70%); }
-#loading img { width: 220px; animation: spin 18s linear infinite; filter: drop-shadow(0 0 24px rgba(255, 200, 90, .35)); }
-#loading .brand { font-size: 44px; }
-#loading .sub { color: var(--muted); font-size: 15px; }
-#lstep { color: var(--gold2); font-size: 18px; min-height: 24px; max-width: 70vw; text-align: center; }
+  justify-content: center; background: radial-gradient(ellipse at 50% 42%, #1a150d 0%, #0a0806 55%, #030302 100%); }
+#loading .lmid { display: flex; flex-direction: column; align-items: center; margin-top: -6vh; }
+#loading .lmid img { width: 132px; filter: drop-shadow(0 0 18px rgba(255, 200, 90, .25)); animation: breathe 5s ease-in-out infinite; }
+#loading .brand { font-size: 40px; letter-spacing: .42em; margin: 26px 0 0 .42em; }
+#loading .rule { width: min(520px, 70vw); height: 1px; margin: 16px 0 22px;
+  background: linear-gradient(90deg, rgba(201, 169, 92, 0), rgba(201, 169, 92, .75) 50%, rgba(201, 169, 92, 0)); }
+#loading .sub { color: var(--muted); font-size: 14px; max-width: 460px; text-align: center; line-height: 1.5; margin-top: 10px; }
+#lstep { color: var(--gold2); font-size: 17px; min-height: 24px; max-width: 70vw; text-align: center; letter-spacing: .03em; }
 #lstep.bad { color: #d66a4a; }
+#loading .ltip { position: absolute; left: 6vw; bottom: 7vh; max-width: min(560px, 60vw); }
+#loading .ltip .tt { color: var(--gold2); font-size: 19px; letter-spacing: .04em; padding-bottom: 8px; margin-bottom: 8px;
+  border-bottom: 1px solid; border-image: linear-gradient(90deg, rgba(201, 169, 92, .6), rgba(201, 169, 92, 0)) 1; }
+#loading .ltip .td { color: #b9ad94; font-size: 15px; line-height: 1.55; }
+#loading .ltip.fade { opacity: 0; }
+#loading .ltip { transition: opacity .8s; }
+#loading .lspin { position: absolute; right: 5vw; bottom: 7vh; width: 34px; opacity: .7; animation: spin 4s linear infinite; }
+@keyframes breathe { 50% { filter: drop-shadow(0 0 30px rgba(255, 200, 90, .45)); } }
 @keyframes spin { to { transform: rotate(360deg); } }
 .pl.on { border-color: var(--gold); background: rgba(201, 169, 92, .08); }
 
