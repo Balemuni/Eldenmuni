@@ -6,7 +6,7 @@ import gamepath
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 CACHE = os.path.join(ROOT, "cache")
 GEN = os.path.join(CACHE, "gen")
-VERSION = 7  # bump when the extraction code changes
+VERSION = 8  # bump when the extraction code changes
 
 
 def ensure(progress=print):

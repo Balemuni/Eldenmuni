@@ -20,8 +20,9 @@ const $ = (id) => document.getElementById(id);
 const ui = Object.assign({
   master: "M00", layers: { graces: true, points: true, items: true, bosses: true, notes: true },
   view: "all", reveal: false, follow: true, cx: 5200, cy: 5200, scale: 0.12, followName: null, trail: true,
-  tab: "status", invCat: "all",
+  tab: "status", invCat: "all", itemFilter: "all", fog: false, jr: "bosses", jrHide: false,
 }, JSON.parse(localStorage.getItem("erc-ui") || "{}"));
+ui.layers = Object.assign({ npcs: true, enemies: true }, ui.layers); // layers added after a save keep their default
 const trails = new Map(); // name -> [[m, x, y], ...] recent path
 const saveUi = () => localStorage.setItem("erc-ui", JSON.stringify(ui));
 let notes = JSON.parse(localStorage.getItem("erc-notes") || "[]");
@@ -87,7 +88,10 @@ async function load() {
   [markers, names, meta] = await Promise.all(
     ["data/markers.json", "data/names.json", "data/meta.json"].map((u) => fetch(u).then((r) => r.json())));
   tips = await fetch("bosstips.json").then((r) => r.json()).catch(() => ({}));
-  for (const k of ["graces", "points", "items", "bosses", "labels"]) for (const m of markers[k]) m.kind = k;
+  markers.npcs = markers.npcs || [];
+  for (const k of ["graces", "points", "items", "bosses", "labels", "npcs"]) for (const m of markers[k]) m.kind = k;
+  for (const m of markers.items) m.tags = new Set(ITEM_FILTERS.filter((f) => f[2] && (m.ids || []).some(([c, id]) => f[2](c, id))).map((f) => f[0]));
+  if (!ITEM_FILTERS.some((f) => f[0] === ui.itemFilter)) ui.itemFilter = "all";
   for (const d of markers.dungeons || []) {
     DUNG[d.key] = Object.assign(d, { kind: "dungeon", list: [] }, d.ow ? { m: d.ow[0], x: d.ow[1], y: d.ow[2] } : {});
   }
@@ -95,6 +99,8 @@ async function load() {
   if (isDung(ui.master) && !DUNG[ui.master]) ui.master = "M00";
   buildMasters();
   buildToggles();
+  buildItemFilter();
+  buildJournal();
   dirty = true;
   poll();
   requestAnimationFrame(frame);
@@ -159,7 +165,7 @@ async function poll() {
   try {
     const r = await fetch("/api/state", { headers: { "X-Flags-Since": String(flagsT) } });
     const s = await r.json();
-    if (s.flags) { flagSet = new Set(s.flags); flagsT = s.flagsT; updateProgress(); }
+    if (s.flags) { flagSet = new Set(s.flags); flagsT = s.flagsT; updateProgress(); updateItemFilter(); renderJournal(); }
     if (s.inventory) { inventory = s.inventory; renderInventory(); updateFlasks(); }
     if (s.deaths) { deaths = s.deaths; updateStain(); }
     updateBossCard(s.bossesLive || []);
@@ -170,6 +176,8 @@ async function poll() {
     updateCoopCards();
     const me = myPlayer();
     syncDungBtn(me);
+    if (me && s.stats) explore(s.stats.name, me);
+    if (s.lan) syncLan(s.lan);
     for (const p of s.players || []) {
       const t = trails.get(p.name) || []; const l = t[t.length - 1];
       if (!l || l[0] !== p.m || Math.hypot(l[1] - p.x, l[2] - p.y) > 4) { t.push([p.m, p.x, p.y]); if (t.length > 600) t.shift(); }
@@ -207,8 +215,20 @@ const near = (list, p, f = () => true) => {
   return best;
 };
 function areaName(p) { // region name + closest grace, like the in-game location text
-  const reg = near(markers.points, p, (m) => m.t === "region"), gr = near(markers.graces, p);
-  return [isDung(p.m) ? mapName(p.m) : reg && reg.name, gr && "Grace: " + gr.name].filter(Boolean).join("  ·  ") || mapName(p.m);
+  const gr = near(markers.graces, p);
+  return [isDung(p.m) ? mapName(p.m) : regionOf(p), gr && "Grace: " + gr.name].filter(Boolean).join("  ·  ") || mapName(p.m);
+}
+// region = heading of the closest grace in the game's own grace list; a dungeon takes it from its entrance
+function regionOf(m) {
+  if (m.region !== undefined && m.kind !== "graces") return m.region;
+  let r = m.kind === "graces" ? m.region : null;
+  if (!r) {
+    const at = isDung(m.m) ? (near(markers.graces, m, (g) => !!g.region) || DUNG[m.m]) : m;
+    const g = at && (at.kind === "graces" ? at : near(markers.graces, at, (x) => !!x.region));
+    r = (g && g.region) || mapName(m.m);
+  }
+  if (m.kind !== "graces" && m.kind !== "player" && m.m) m.region = r;
+  return r;
 }
 
 // ---------------------------------------------------------------- status panel
@@ -217,6 +237,11 @@ function runeCost(lvl) { // runes to go from lvl to lvl+1
   return Math.floor((x + 0.1) * Math.pow(l + 81, 2)) + 1;
 }
 const fmt = (n) => n == null ? "–" : n.toLocaleString("en-US");
+function levelCalc(level, runes) { // how far the runes you carry go at the grace
+  let n = 0, left = runes;
+  while (level + n < 713 && left >= runeCost(level + n)) { left -= runeCost(level + n); n++; }
+  return { n, to: level + n, need: runeCost(level + n) - left };
+}
 function bar(id, cur, max) {
   $("b" + id).style.width = (max > 0 ? Math.max(0, Math.min(1, cur / max)) * 100 : 0) + "%";
   $("t" + id).textContent = `${cur} / ${max}`;
@@ -228,6 +253,10 @@ function updateChar(s) {
   $("crunes").textContent = fmt(s.runes);
   const need = runeCost(s.level);
   $("cnext").textContent = fmt(need) + (s.runes >= need ? "  ✓" : "");
+  const lc = levelCalc(s.level, s.runes);
+  $("lvcalc").innerHTML = lc.n
+    ? `Enough runes for <b>${lc.n}</b> level${lc.n > 1 ? "s" : ""}, up to <b>${lc.to}</b> · <b>${fmt(lc.need)}</b> more for level ${lc.to + 1}`
+    : `<b>${fmt(lc.need)}</b> runes missing for level ${lc.to + 1}`;
   bar("hp", s.hp[0], s.hp[1]); bar("fp", s.fp[0], s.fp[1]); bar("st", s.stamina[0], s.stamina[1]);
   $("attrs").innerHTML = Object.entries(s.attrs).map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join("");
   const key = JSON.stringify([s.equip, s.slotL, s.slotR]);
@@ -490,6 +519,8 @@ function pickZ() {
 const isDone = (m) => !!(m.flag && flagSet.has(m.flag)); // grace discovered / boss defeated / item picked up
 function visible(m) {
   if (m.m !== ui.master || !ui.layers[m.kind]) return false;
+  if (m.kind === "items" && !itemOk(m)) return false;
+  if (m.kind === "npcs") return ui.view !== "done" && (m.role === "merchant" || ui.scale > 0.25 || isDung(m.m));
   if (m.kind === "points" && !m.flag) return true; // plain map points: always shown (orientation)
   return ui.view === "all" || (ui.view === "done") === isDone(m);
 }
@@ -534,9 +565,9 @@ function drawMarker(m, sx, sy, z) {
     } else return; // churches/wells have no icon in the game either (painted into the map art)
     r = s / 2;
   } else if (m.kind === "items") { // lying there: sparkle like in the game; picked up: grey hollow / grey icon
-    const big = z > 0.6, col = CAT_COLOR[m.cat] || "#e8d49a";
+    const big = z > 0.6 || ui.itemFilter !== "all", col = CAT_COLOR[m.cat] || "#e8d49a";
     if (big && m.icon != null) {
-      const s = 30, im = img("icons/" + m.icon + ".webp");
+      const s = z > 0.6 ? 30 : 24, im = img("icons/" + m.icon + ".webp");
       if (!done) glow(sx, sy, s, "255,236,170", 0.5);
       ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.beginPath(); ctx.arc(sx, sy, s / 2 + 2, 0, 7); ctx.fill();
       if (done) { ctx.filter = GREY; ctx.globalAlpha = 0.5; }
@@ -555,6 +586,21 @@ function drawMarker(m, sx, sy, z) {
       ctx.beginPath(); ctx.arc(sx, sy, s, 0, 7); ctx.fill(); ctx.stroke();
       r = Math.max(s, 7);
     }
+  } else if (m.kind === "npcs") { // merchants gold, other characters muted silver (their spot depends on the quest)
+    const merch = m.role === "merchant", s = merch ? Math.max(22, Math.min(34, 60 * z)) : Math.max(16, Math.min(26, 46 * z));
+    const im = sprite("MENU_MAP_80");
+    if (merch) glow(sx, sy, s * 0.95, "255,200,110", 0.32);
+    ctx.fillStyle = "rgba(10,8,5,.7)"; ctx.strokeStyle = merch ? "#c9a95c" : "#9fb3c8"; ctx.lineWidth = 1.5; // ring: tells people from places
+    ctx.beginPath(); ctx.arc(sx, sy, s * 0.62, 0, 7); ctx.fill(); ctx.stroke();
+    if (!merch) { ctx.filter = "grayscale(.6) brightness(1.2)"; ctx.globalAlpha = 0.9; }
+    if (ready(im)) ctx.drawImage(im, sx - s * 0.42, sy - s * 0.42, s * 0.84, s * 0.84);
+    ctx.filter = "none"; ctx.globalAlpha = 1;
+    if (merch && z > 0.5) {
+      ctx.font = "13px Georgia"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+      ctx.lineWidth = 3.5; ctx.strokeStyle = "rgba(0,0,0,.85)"; ctx.strokeText(m.name, sx, sy + s / 2 + 1);
+      ctx.fillStyle = "#e8d49a"; ctx.fillText(m.name, sx, sy + s / 2 + 1);
+    }
+    r = s / 2;
   } else if (m.kind === "bosses") { // alive: blood-red aura; defeated: grey skull + gold check
     const s = Math.max(18, Math.min(46, 90 * z));
     const im = sprite("MENU_MAP_Enemy_00");
@@ -567,6 +613,10 @@ function drawMarker(m, sx, sy, z) {
     r = s / 3;
   }
   ctx.globalAlpha = 1; ctx.filter = "none";
+  if (m === selected) { // the marker the popup / journal points at
+    ctx.strokeStyle = "rgba(0,0,0,.6)"; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(sx, sy, r + 7, 0, 7); ctx.stroke();
+    ctx.strokeStyle = "#ffcf6a"; ctx.lineWidth = 2; ctx.stroke();
+  }
   drawn.push([sx, sy, r, m]);
 }
 const arrow = (m, me) => "↑↗→↘↓↙←↖"[Math.round((Math.atan2(m.x - me.x, me.y - m.y) / (Math.PI / 4) + 8)) % 8];
@@ -574,13 +624,13 @@ const dist = (d) => d < 1000 ? Math.round(d) + " m" : (d / 1000).toFixed(1) + " 
 let nearbyKey = "";
 function updateNearby(me) { // "what is still missing around me": open graces/bosses/items within 1 km, closest first
   const box = $("nearby");
-  const key = me ? `${me.m}|${Math.round(me.x / 15)}|${Math.round(me.y / 15)}|${flagsT}` : "";
+  const key = me ? `${me.m}|${Math.round(me.x / 15)}|${Math.round(me.y / 15)}|${flagsT}|${ui.itemFilter}` : "";
   if (key === nearbyKey) return;
   nearbyKey = key;
   if (!me || !markers) { box.innerHTML = '<div class="none">No character loaded</div>'; return; }
   const list = [];
   for (const k of ["graces", "bosses", "items"]) for (const m of markers[k]) {
-    const p = !isDone(m) && m.flag && posOn(m, me.m);
+    const p = !isDone(m) && m.flag && (k !== "items" || itemOk(m)) && posOn(m, me.m);
     if (!p) continue;
     const d = Math.hypot(p.x - me.x, p.y - me.y);
     if (d < 1000) list.push([d, m, p]);
@@ -608,7 +658,7 @@ function updateNext() {
     if (!ui.layers[k]) continue;
     let best = null, bd = Infinity;
     for (const m of markers[k]) {
-      const p = !isDone(m) && posOn(m, me.m);
+      const p = !isDone(m) && (k !== "items" || itemOk(m)) && posOn(m, me.m);
       if (!p) continue;
       const d = Math.hypot(p.x - me.x, p.y - me.y);
       if (d < bd) { bd = d; best = m; }
@@ -651,13 +701,14 @@ function drawLabels(z) {
   if (z > 0.35) return;
   ctx.font = `${z < 0.1 ? 15 : 18}px Georgia`;
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  for (const m of markers.points) {
-    if (m.t !== "region" || m.m !== ui.master || !m.name) continue;
-    if (m.flag && !flagSet.has(m.flag) && ui.view === "done") continue;
+  for (const m of markers.labels) { // the big region names of the in-game map
+    if (m.m !== ui.master || !m.name || m.m === "M10" && !meta.dlc) continue;
     const [sx, sy] = toScreen(m.x, m.y);
     if (sx < -200 || sy < -50 || sx > W + 200 || sy > H + 50) continue;
-    ctx.lineWidth = 4; ctx.strokeStyle = "rgba(0,0,0,.8)"; ctx.strokeText(m.name, sx, sy - 30);
-    ctx.fillStyle = "#e8d49a"; ctx.fillText(m.name, sx, sy - 30);
+    const t = m.name.toUpperCase();
+    ctx.font = `${z < 0.1 ? 17 : 21}px Georgia`;
+    ctx.lineWidth = 5; ctx.strokeStyle = "rgba(0,0,0,.75)"; ctx.strokeText(t, sx, sy);
+    ctx.fillStyle = "#efdcaa"; ctx.fillText(t, sx, sy);
   }
 }
 function drawPlayers() {
@@ -806,7 +857,7 @@ function drawDungeonBadges(z) { // world map: what is still waiting inside each 
   if (isDung(ui.master) || z < 0.045) return;
   for (const d of Object.values(DUNG)) {
     if (d.m !== ui.master) continue;
-    const st = dungeonState(d), boss = ui.layers.bosses && st.bosses.length, items = ui.layers.items ? st.items.length : 0;
+    const st = dungeonState(d), boss = ui.layers.bosses && st.bosses.length, items = ui.layers.items ? st.items.filter(itemOk).length : 0;
     const open = boss || items;
     if ((ui.view === "open" && !open) || (ui.view === "done" && open)) continue;
     const [sx, sy] = toScreen(d.x, d.y);
@@ -847,12 +898,13 @@ function frame() {
     }
     const z = ui.scale;
     const pad = 40;
-    for (const k of ["points", "graces", "bosses", "items"]) {
+    drawFog();
+    for (const k of ["points", "npcs", "graces", "bosses", "items"]) {
       for (const m of markers[k]) {
         if (!visible(m)) continue;
         const [sx, sy] = toScreen(m.x, m.y);
         if (sx < -pad || sy < -pad || sx > W + pad || sy > H + pad) continue;
-        if (k === "items" && z < 0.12) continue; // too dense when zoomed far out
+        if (k === "items" && z < 0.12 && ui.itemFilter === "all") continue; // too dense when zoomed far out
         drawMarker(m, sx, sy, z);
       }
     }
@@ -861,6 +913,7 @@ function frame() {
     drawNext();
     drawNotes();
     drawTrails();
+    drawEnemies();
     drawDeaths();
     drawPlayers();
     drawOffscreen();
@@ -897,15 +950,46 @@ window.addEventListener("mousemove", (e) => {
 window.addEventListener("mouseup", (e) => {
   if (!drag) return;
   const was = drag; drag = null; cv.classList.remove("drag");
-  if (!was.moved && e.target === cv) {
-    const h = hit(e.offsetX, e.offsetY);
-    if (h && h.kind === "player") { ui.followName = h.p.me ? null : h.p.name; ui.follow = true; syncToggles(); }
-    selected = h && !["player", "death"].includes(h.kind) ? h : null;
-    if (!selected) $("popup").style.display = "none";
-    dirty = true;
-  }
+  if (!was.moved && e.target === cv) clickAt(e.offsetX, e.offsetY);
   saveUi();
 });
+function clickAt(x, y) {
+  const h = hit(x, y);
+  if (h && h.kind === "player") { ui.followName = h.p.me ? null : h.p.name; ui.follow = true; syncToggles(); }
+  selected = h && !["player", "death", "enemy"].includes(h.kind) ? h : null;
+  if (!selected) $("popup").style.display = "none";
+  dirty = true;
+}
+// touch (phone / tablet over LAN): one finger pans, two fingers zoom, a tap selects
+let pinch = null;
+const touchXY = (t) => { const r = cv.getBoundingClientRect(); return [t.clientX - r.left, t.clientY - r.top]; };
+cv.addEventListener("touchstart", (e) => {
+  e.preventDefault();
+  if (e.touches.length === 2) {
+    const [a, b] = e.touches;
+    pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), s: ui.scale }; drag = null;
+  } else if (e.touches.length === 1 && !pinch) {
+    const t = e.touches[0];
+    drag = { x: t.clientX, y: t.clientY, cx: ui.cx, cy: ui.cy, moved: false, at: touchXY(t) };
+  }
+}, { passive: false });
+cv.addEventListener("touchmove", (e) => {
+  e.preventDefault();
+  if (pinch && e.touches.length === 2) {
+    const [a, b] = e.touches;
+    ui.scale = Math.max(0.03, Math.min(4, pinch.s * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / pinch.d));
+    dirty = true;
+  } else if (drag && e.touches.length === 1) {
+    const t = e.touches[0], dx = t.clientX - drag.x, dy = t.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 8) { drag.moved = true; if (ui.follow) { ui.follow = false; syncToggles(); } }
+    if (drag.moved) { ui.cx = drag.cx - dx / ui.scale; ui.cy = drag.cy - dy / ui.scale; dirty = true; }
+  }
+}, { passive: false });
+cv.addEventListener("touchend", (e) => {
+  e.preventDefault();
+  if (e.touches.length < 2) pinch = null;
+  if (!e.touches.length) { if (drag && !drag.moved) clickAt(...drag.at); drag = null; saveUi(); }
+}, { passive: false });
 cv.addEventListener("wheel", (e) => {
   e.preventDefault();
   const [mx, my] = toMap(e.offsetX, e.offsetY);
@@ -953,6 +1037,7 @@ function label(m) {
   if (m.kind === "player") return `${m.p.name} (level ${m.p.level}) – click: map follows`;
   if (m.kind === "note") return "Note – right-click removes it";
   if (m.kind === "death") return m.text;
+  if (m.kind === "enemy") return `${m.name} · ${fmt(m.e.hp)} / ${fmt(m.e.max)} HP`;
   if (m.kind === "dungeon") {
     const st = dungeonState(m), bits = [];
     if (st.bosses.length) bits.push(st.bosses.map((b) => b.name).join(", ") + " alive");
@@ -1062,7 +1147,8 @@ function updateBossCard(list) {
   }
   card.style.display = "none";
 }
-const kindName = (m) => ({ graces: "Site of Grace", points: "Place", items: "Item", bosses: "Boss", dungeon: "Dungeon" }[m.kind] || "");
+const kindName = (m) => m.kind === "npcs" ? (m.role === "merchant" ? "Merchant" : m.role === "service" ? "Service" : "Character")
+  : ({ graces: "Site of Grace", points: "Place", items: "Item", bosses: "Boss", dungeon: "Dungeon" }[m.kind] || "");
 const DUNG_BY_NAME = () => DUNG_BY_NAME.m || (DUNG_BY_NAME.m = Object.fromEntries(Object.values(DUNG).map((d) => [d.name, d])));
 function dungeonInfo(d) {
   const st = dungeonState(d), me = myPlayer();
@@ -1088,7 +1174,8 @@ function placePopup() {
   const icon = m.kind === "items" && m.icon != null ? `<img class="ic" src="icons/${m.icon}.webp">` : "";
   const html = `${icon}<div class="t">${esc(m.name || kindName(m))}</div><div class="k">${kindName(m)}</div>` +
     (state ? `<div class="${done ? "done" : "open"}">${state}</div>` : "") +
-    (m.kind === "dungeon" ? "" : `<div class="k">Height ${m.h != null ? Math.round(m.h) : "–"} · Flag ${m.flag || "–"}</div>`) +
+    (m.kind === "npcs" ? `<div class="k">${esc(regionOf(m))}</div>` + (m.role === "npc" ? '<div class="k">One of the spots this character can stand at, depending on their quest.</div>' : "")
+      : m.kind === "dungeon" ? "" : `<div class="k">Height ${m.h != null ? Math.round(m.h) : "–"} · Flag ${m.flag || "–"}</div>`) +
     (m.kind === "bosses" ? bossInfo(m, null) : "") + (dg ? dungeonInfo(dg) : "");
   if (html !== p.dataset.html) { p.innerHTML = html; p.dataset.html = html; } // rebuilding every frame swallows clicks
   p.style.display = "block";
@@ -1097,12 +1184,271 @@ function placePopup() {
   p.style.top = Math.max(60, sy - h - 24) + "px";
 }
 
+// ---------------------------------------------------------------- item filter (one kind of item, open ones first)
+const gname = (id) => ((names.GoodsName || {})[id] || [])[0] || "";
+const GN = (re) => (c, id) => c === 1 && re.test(gname(id)); // item lot category 1 = goods
+const GT = (...t) => (c, id) => c === 1 && t.includes(goodsType(id));
+const ITEM_FILTERS = [
+  ["all", "All items"],
+  ["seed", "Golden Seeds", GN(/^Golden Seed$/)],
+  ["tear", "Sacred Tears", GN(/^Sacred Tear$/)],
+  ["smith", "Smithing Stones", GN(/^(Ancient Dragon )?Smithing Stone/)],
+  ["somber", "Somber Smithing Stones", GN(/^Somber/)],
+  ["glove", "Gloveworts", GN(/^(Great )?(Grave|Ghost) Glovewort/)],
+  ["bell", "Bell Bearings", GN(/Bell Bearing/)],
+  ["ash", "Spirit Ashes", GT(7, 8)],
+  ["crystal", "Crystal Tears", GT(10)],
+  ["spell", "Sorceries and Incantations", GT(5, 16, 17, 18)],
+  ["tal", "Talismans", (c) => c === 4],
+  ["wpn", "Weapons", (c) => c === 2],
+  ["arm", "Armor", (c) => c === 3],
+  ["aow", "Ashes of War", (c) => c === 5],
+  ["key", "Stonesword Keys", GN(/^Stonesword Key$/)],
+  ["larva", "Larval Tears", GN(/^Larval Tear$/)],
+  ["up", "Memory Stones and Talisman Pouches", GN(/^(Memory Stone|Talisman Pouch)$/)],
+  ["cook", "Cookbooks", GN(/Cookbook/)],
+  ["scroll", "Prayerbooks and Scrolls", GN(/Prayerbook|Scroll$|Codex|Principia/)],
+  ["whet", "Whetblades", GN(/Whetblade$/)],
+  ["map", "Map Fragments", GN(/^Map: /)],
+];
+const itemOk = (m) => ui.itemFilter === "all" || (m.tags && m.tags.has(ui.itemFilter));
+function buildItemFilter() {
+  $("ifbtn").onclick = (e) => { e.stopPropagation(); $("ifmenu").classList.toggle("on"); updateItemFilter(); };
+  document.addEventListener("click", (e) => { if (!$("ifwrap").contains(e.target)) $("ifmenu").classList.remove("on"); });
+  updateItemFilter();
+}
+let ifKey = "";
+function updateItemFilter() {
+  if (!markers) return;
+  const f = ITEM_FILTERS.find((x) => x[0] === ui.itemFilter);
+  $("ifbtn").innerHTML = ui.itemFilter === "all" ? "Items: all" : `Items: <b>${esc(f[1])}</b>`;
+  $("ifbtn").classList.toggle("on", ui.itemFilter !== "all");
+  const key = flagsT + "|" + ui.itemFilter;
+  if (key === ifKey || !$("ifmenu").classList.contains("on")) return;
+  ifKey = key;
+  const rows = ITEM_FILTERS.map(([k, label]) => {
+    const list = markers.items.filter((m) => m.flag && onMap(m) && (k === "all" || m.tags.has(k)));
+    const open = list.filter((m) => !isDone(m)).length, first = list.find((m) => m.icon != null);
+    if (!list.length) return "";
+    return `<div class="ifrow${k === ui.itemFilter ? " on" : ""}" data-if="${k}">` +
+      `<span class="ic">${first && k !== "all" ? `<img src="icons/${first.icon}.webp" alt="">` : ""}</span>` +
+      `<span class="nm">${esc(label)}</span><span class="ct">${open ? `<b>${open}</b> left` : "all found"} · ${list.length}</span></div>`;
+  });
+  $("ifmenu").innerHTML = '<div class="ifcap">Show on the map</div>' + rows.join("");
+  $("ifmenu").querySelectorAll("[data-if]").forEach((r) => r.onclick = () => {
+    ui.itemFilter = r.dataset.if; ui.layers.items = true; saveUi(); syncToggles();
+    $("ifmenu").classList.remove("on"); ifKey = ""; nearbyKey = ""; updateItemFilter(); updateNext(); dirty = true;
+  });
+}
+
+// ---------------------------------------------------------------- journal: bosses / dungeons / NPCs by region
+function buildJournal() {
+  document.querySelectorAll("[data-jr]").forEach((b) => b.onclick = () => { ui.jr = b.dataset.jr; saveUi(); renderJournal(true); });
+  $("jrdone").onclick = () => { ui.jrHide = !ui.jrHide; saveUi(); renderJournal(true); };
+  document.querySelector('[data-tab="jr"]').addEventListener("click", () => renderJournal(true));
+  $("jrlist").addEventListener("click", (e) => {
+    const r = e.target.closest("[data-i]");
+    if (!r) return;
+    let m = jrRows[+r.dataset.i];
+    if (Array.isArray(m)) { // a character with several spots: each click shows the next one
+      const i = (m.i = ((m.i ?? -1) + 1) % m.length);
+      r.querySelector(".lv").textContent = `${i + 1} of ${m.length} · ${regionOf(m[i])}`;
+      m = m[i];
+    }
+    if (m.kind === "dungeon") { selected = null; ui.follow = false; setMaster(m.key); syncToggles(); }
+    else focusMarker(m);
+    setSheet(false);
+  });
+}
+let jrRows = [], jrKey = "";
+function groupByRegion(list) { // [[region, [markers]]] in the order you meet the regions (lowest level first)
+  const g = new Map();
+  for (const m of list) { const r = regionOf(m); if (!g.has(r)) g.set(r, []); g.get(r).push(m); }
+  return [...g.entries()];
+}
+function renderJournal(force) {
+  if (!markers || ui.tab !== "jr") return;
+  const key = [flagsT, ui.jr, ui.jrHide].join("|");
+  if (!force && key === jrKey) return;
+  jrKey = key;
+  document.querySelectorAll("[data-jr]").forEach((b) => b.classList.toggle("on", b.dataset.jr === ui.jr));
+  $("jrdone").classList.toggle("on", ui.jrHide);
+  $("jrdone").style.display = ui.jr === "npcs" ? "none" : "";
+  jrRows = [];
+  const row = (m, html, done) => { jrRows.push(m); return `<div class="jrrow${done ? " done" : ""}" data-i="${jrRows.length - 1}">${html}</div>`; };
+  const head = (name, a, b) => `<div class="jrreg"><span>${esc(name)}</span>${b != null ? `<b>${a} / ${b}</b>` : ""}</div>`;
+  let html = "", sum = "";
+  if (ui.jr === "bosses") {
+    const all = markers.bosses.filter((m) => onMap(m) && m.flag);
+    const seen = new Set(), list = all.filter((m) => !seen.has(m.flag) && seen.add(m.flag)); // one row per fight
+    const groups = groupByRegion(list).map(([r, l]) => [r, l, Math.min(...l.map((m) => recLevel(m.tier) || 999))]).sort((a, b) => a[2] - b[2]);
+    const done = list.filter(isDone).length;
+    sum = `<b>${done}</b> of ${list.length} bosses defeated`;
+    for (const [r, l] of groups) {
+      const d = l.filter(isDone).length;
+      if (ui.jrHide && d === l.length) continue;
+      html += head(r, d, l.length);
+      for (const m of l.sort((a, b) => (recLevel(a.tier) || 999) - (recLevel(b.tier) || 999))) {
+        if (ui.jrHide && isDone(m)) continue;
+        const lv = recLevel(m.tier), where = isDung(m.m) ? mapName(m.m) : "";
+        html += row(m, `<img src="sprites/MENU_MAP_Enemy_00.png" alt=""><span class="nm">${esc(m.name)}${where ? `<small>${esc(where)}</small>` : ""}</span>` +
+          `<span class="lv">${lv ? "Lv " + Math.max(1, lv - 10) + "–" + (lv + 10) : ""}</span><span class="rn">${m.runes ? fmt(m.runes) : ""}</span>`, isDone(m));
+      }
+    }
+  } else if (ui.jr === "dungeons") {
+    const list = Object.values(DUNG).filter((d) => d.m && (d.m !== "M10" || meta.dlc) && (d.list.length));
+    let full = 0;
+    const groups = groupByRegion(list).sort((a, b) => a[0].localeCompare(b[0]));
+    const rowsOf = (d) => {
+      const st = dungeonState(d), done = !st.bosses.length && !st.items.length && !st.graces.length;
+      return { st, done };
+    };
+    for (const d of list) if (rowsOf(d).done) full++;
+    sum = `<b>${full}</b> of ${list.length} dungeons cleared`;
+    for (const [r, l] of groups) {
+      const d0 = l.filter((d) => rowsOf(d).done).length;
+      if (ui.jrHide && d0 === l.length) continue;
+      html += head(r, d0, l.length);
+      for (const d of l.sort((a, b) => a.name.localeCompare(b.name))) {
+        const { st, done } = rowsOf(d);
+        if (ui.jrHide && done) continue;
+        const it = st.allItems.length, got = it - st.items.length;
+        const boss = st.allBosses.length ? `<span class="bs ${st.bosses.length ? "open" : "ok"}" title="${esc(st.allBosses.map((b) => b.name).join(", "))}"></span>` : '<span class="bs none"></span>';
+        html += row(d, `${boss}<span class="nm">${esc(d.name)}</span><span class="it${it && got === it ? " ok" : ""}">${it ? got + " / " + it : ""}</span>`, done);
+      }
+    }
+  } else {
+    const list = markers.npcs.filter(onMap);
+    sum = "Every spot a character can stand at. Most characters move as their quest goes on.";
+    const merch = list.filter((m) => m.role !== "npc").sort((a, b) => a.name.localeCompare(b.name));
+    html += head("Merchants and services");
+    for (const m of merch) html += row(m, `<img src="sprites/MENU_MAP_80.png" alt=""><span class="nm">${esc(m.name)}</span><span class="lv">${esc(regionOf(m))}</span>`);
+    const byName = new Map();
+    for (const m of list.filter((m) => m.role === "npc")) { if (!byName.has(m.name)) byName.set(m.name, []); byName.get(m.name).push(m); }
+    html += head("Characters");
+    for (const [n, l] of [...byName.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const regs = [...new Set(l.map(regionOf))];
+      html += row(l.length > 1 ? l : l[0], `<img class="dim" src="sprites/MENU_MAP_80.png" alt=""><span class="nm">${esc(n)}</span>` +
+        `<span class="lv" title="${esc(regs.join(", "))}">${l.length > 1 ? l.length + " spots" : esc(regs[0])}</span>`);
+    }
+  }
+  $("jrsum").innerHTML = sum;
+  $("jrlist").innerHTML = html || '<div class="muted">Nothing left here.</div>';
+}
+
+// ---------------------------------------------------------------- explored ground, per character, kept across sessions
+const FOG_R = 3; // brush radius in cells
+let fogWho = null, fog = {}, fogSave = 0;
+const fogCell = (m) => isDung(m) ? 4 : 16; // metres per cell
+function fogMap(m) {
+  if (fog[m]) return fog[m];
+  let ox = 0, oy = 0, w = MAP_PX, h = MAP_PX;
+  if (isDung(m)) { const d = DUNG[m]; if (!d) return null; [ox, oy] = [d.b[0] - 40, d.b[1] - 40]; w = d.b[2] - d.b[0] + 80; h = d.b[3] - d.b[1] + 80; }
+  const c = fogCell(m), cv2 = document.createElement("canvas");
+  cv2.width = Math.ceil(w / c); cv2.height = Math.ceil(h / c);
+  return (fog[m] = { cells: new Set(), cv: cv2, ox, oy, c });
+}
+const BRUSH = (() => {
+  const b = document.createElement("canvas"); b.width = b.height = 32;
+  const g = b.getContext("2d"), gr = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+  gr.addColorStop(0, "rgba(255,255,255,1)"); gr.addColorStop(0.55, "rgba(255,255,255,.8)"); gr.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = gr; g.fillRect(0, 0, 32, 32); return b;
+})();
+function fogPaint(f, k) {
+  const cx = Math.floor(k / 65536) - 32768, cy = (k % 65536) - 32768;
+  const px = cx - f.ox / f.c, py = cy - f.oy / f.c;
+  f.cv.getContext("2d").drawImage(BRUSH, px - FOG_R, py - FOG_R, FOG_R * 2 + 1, FOG_R * 2 + 1);
+}
+function explore(who, me) {
+  if (who !== fogWho) {
+    fogWho = who; fog = {};
+    const saved = (JSON.parse(localStorage.getItem("erc-fog") || "{}"))[who] || {};
+    for (const [m, arr] of Object.entries(saved)) { const f = fogMap(m); if (f) for (const k of arr) { f.cells.add(k); fogPaint(f, k); } }
+  }
+  const f = fogMap(me.m);
+  if (!f) return;
+  const k = (Math.floor(me.x / f.c) + 32768) * 65536 + (Math.floor(me.y / f.c) + 32768);
+  if (f.cells.has(k)) return;
+  f.cells.add(k); fogPaint(f, k); dirty = true;
+  if (!fogSave) fogSave = setTimeout(() => { // a few writes a minute, not one per step
+    fogSave = 0;
+    const all = JSON.parse(localStorage.getItem("erc-fog") || "{}");
+    all[fogWho] = Object.fromEntries(Object.entries(fog).map(([m, x]) => [m, [...x.cells]]));
+    try { localStorage.setItem("erc-fog", JSON.stringify(all)); } catch (e) { report("fog save: " + e); }
+  }, 8000);
+}
+let fogTmp = null;
+function drawFog() { // dim everything this character has not walked through; the walked part stays clear with soft edges
+  if (!ui.fog || !fogWho) return;
+  if (!fogTmp || fogTmp.width !== cv.width || fogTmp.height !== cv.height) {
+    fogTmp = document.createElement("canvas"); fogTmp.width = cv.width; fogTmp.height = cv.height;
+  }
+  const t = fogTmp.getContext("2d"), f = fog[ui.master];
+  t.globalCompositeOperation = "source-over"; t.clearRect(0, 0, fogTmp.width, fogTmp.height);
+  t.fillStyle = "rgba(6,5,3,.74)"; t.fillRect(0, 0, fogTmp.width, fogTmp.height);
+  if (f) {
+    t.globalCompositeOperation = "destination-out"; t.imageSmoothingEnabled = true; t.imageSmoothingQuality = "high";
+    const [sx, sy] = toScreen(f.ox, f.oy), k = f.c * ui.scale * DPR;
+    t.drawImage(f.cv, sx * DPR, sy * DPR, f.cv.width * k, f.cv.height * k);
+  }
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(fogTmp, 0, 0); ctx.restore();
+}
+
+// ---------------------------------------------------------------- live enemies around you
+function drawEnemies() {
+  if (!ui.layers.enemies || !live.enemies) return;
+  const me = myPlayer(), z = ui.scale, s = Math.max(2.5, Math.min(6, 9 * z));
+  for (const e of live.enemies) {
+    if (e.m !== ui.master) continue;
+    const [sx, sy] = toScreen(e.x, e.y);
+    if (sx < -10 || sy < -10 || sx > W + 10 || sy > H + 10) continue;
+    const nm = (markers.npcNames || {})[e.npc], other = me && isDung(e.m) && Math.abs(e.h - me.h) > 6; // other floor
+    ctx.globalAlpha = other ? 0.35 : 1;
+    ctx.fillStyle = nm ? "#d8cdb4" : "#c8402c"; ctx.strokeStyle = "#000"; ctx.lineWidth = 1.3;
+    ctx.beginPath(); ctx.arc(sx, sy, s, 0, 7); ctx.fill(); ctx.stroke();
+    if (e.hp < e.max && z > 0.3) { // damaged: health ring
+      ctx.strokeStyle = "rgba(0,0,0,.7)"; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(sx, sy, s + 3, 0, 7); ctx.stroke();
+      ctx.strokeStyle = "#e05a3c"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(sx, sy, s + 3, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.max(0, e.hp / e.max)); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    drawn.push([sx, sy, s + 3, { kind: "enemy", e, name: nm || "Enemy" }]);
+  }
+}
+
+// ---------------------------------------------------------------- phone / tablet over the local network
+function syncLan(l) {
+  const b = $("lanbox");
+  if (!b.classList.contains("on")) return;
+  const key = JSON.stringify(l);
+  if (b.dataset.key === key) return;
+  b.dataset.key = key;
+  b.innerHTML = l.on
+    ? `<p>Open this address on your phone or tablet. It has to be in the same Wi-Fi as this PC.</p><div class="url">${esc(l.url)}</div>` +
+      `<p class="k">Windows may ask once whether Python may use the network: allow it for private networks.</p>` +
+      `<button data-lan="0">Turn off</button>`
+    : `<p>Show the map on a phone or tablet in your home network. Off by default; while it is on, every device in your network can open the map (it only reads).</p>` +
+      (l.error ? `<p class="bad">${esc(l.error)}</p>` : "") + `<button data-lan="1">Turn on</button>`;
+}
+$("lanbtn").onclick = () => { $("lanbox").classList.toggle("on"); $("lanbox").dataset.key = ""; if (live.lan) syncLan(live.lan); };
+$("lanbox").addEventListener("click", (e) => {
+  const v = e.target.dataset && e.target.dataset.lan;
+  if (v == null) return;
+  fetch("/api/lan", { method: "POST", body: v }).then((r) => r.json()).then((l) => { live.lan = l; $("lanbox").dataset.key = ""; syncLan(l); });
+});
+// narrow screens (phone): the side panel becomes a sheet over the map
+const narrow = matchMedia("(max-width: 900px)");
+const syncNarrow = () => { document.body.classList.toggle("narrow", narrow.matches); resize(); };
+narrow.addEventListener("change", syncNarrow);
+const setSheet = (open) => { document.body.classList.toggle("sideopen", open); $("sidebtn").textContent = open ? "Map" : "Status"; };
+$("sidebtn").onclick = () => setSheet(!document.body.classList.contains("sideopen"));
+
 // ---------------------------------------------------------------- search
 $("search").addEventListener("input", () => {
   const q = $("search").value.trim().toLowerCase(), box = $("results");
   if (q.length < 2) { box.style.display = "none"; return; }
   const res = [];
-  for (const k of ["graces", "bosses", "points", "items"]) for (const m of markers[k]) {
+  for (const k of ["graces", "bosses", "npcs", "points", "items"]) for (const m of markers[k]) {
     if (!onMap(m)) continue;
     if (m.name && m.name.toLowerCase().includes(q)) res.push(m);
     if (res.length > 80) break;
@@ -1119,4 +1465,5 @@ $("search").addEventListener("input", () => {
 });
 
 resize();
+syncNarrow();
 boot();

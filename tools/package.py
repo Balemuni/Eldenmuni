@@ -72,6 +72,15 @@ What it shows
   no map for them); on the world map the entrance shows what's still inside.
 - Underground and legacy dungeons: the map switches automatically.
 - This session: play time, deaths, runes earned/dropped, new bosses/items/graces.
+- Item filter: show only Golden Seeds, Sacred Tears, Smithing Stones, Bell Bearings ...
+- Journal tab: bosses by region with level and runes, every cave with "items 2 / 6",
+  merchants and NPC spots. Click a line to jump there on the map.
+- Merchants and NPCs on the map, enemies around you with their health.
+- "Explored": darkens what the loaded character hasn't walked through yet.
+- Level calculator: how many levels your runes buy, how many runes are missing.
+- Phone / tablet: "Phone" button at the top right of the side panel. Off by default.
+  When on, any device in your Wi-Fi can open the map (read-only). Windows asks once
+  whether Python may use the network: allow it for private networks.
 - Right-click the map = own note, right-click it again = delete.
   Mouse wheel = zoom, drag = move, F = follow on/off.
 

@@ -124,6 +124,8 @@ def item_name(cat, iid):
 
 def graces():
     out = []
+    # region heading of the in-game grace list ("Stormhill", "Liurnia of the Lakes" ...): sub category @0x14
+    sub = {rid: text("GR_MenuText", struct.unpack_from("<i", b, 4)[0]) for rid, b in G.param_rows("BonfireWarpSubCategoryParam")}
     for rid, b in G.param_rows("BonfireWarpParam"):
         flag = struct.unpack_from("<I", b, 4)[0]
         if rid <= 0 or not flag:
@@ -135,7 +137,7 @@ def graces():
             continue
         tid = struct.unpack_from("<i", b, 0x30)[0]
         out.append({"t": "grace", "id": rid, "flag": flag, "name": text("PlaceName", tid) or "Site of Grace", **pos,
-                    "entity": struct.unpack_from("<I", b, 8)[0]})
+                    "entity": struct.unpack_from("<I", b, 8)[0], "region": sub.get(struct.unpack_from("<i", b, 0x14)[0])})
     return out
 
 
@@ -211,9 +213,15 @@ def msb_lists(d):
 
 
 ENEMY = {}  # entity id -> NpcParam id, from every MSB enemy part (filled by items())
+NPC_NAME = 0x0C  # NpcParam.nameId (0x08 is something else: never a name). 0 for bosses: their name comes via EMEVD
+NPCS = []  # named characters placed in the maps (merchants, quest NPCs, services ...), filled by items()
+
+
+NPC_ROWS = {}
 
 
 def items(maps):
+    NPC_ROWS.update(G.param_rows("NpcParam"))
     lots = {rid: b for rid, b in G.param_rows("ItemLotParam_map")}
     best = {}
     for mp in maps:
@@ -231,8 +239,18 @@ def items(maps):
         for po in parts:
             if struct.unpack_from("<i", d, po + 0x0C)[0] == 2:  # Enemy part: entity id @0x260, NpcParam id @0x2AC
                 eid = struct.unpack_from("<I", d, po + 0x260)[0]
+                nid = struct.unpack_from("<i", d, po + 0x2AC)[0]
                 if eid:
-                    ENEMY.setdefault(eid, struct.unpack_from("<i", d, po + 0x2AC)[0])
+                    ENEMY.setdefault(eid, nid)
+                r = NPC_ROWS.get(nid)
+                tid = struct.unpack_from("<i", r, NPC_NAME)[0] if r else 0
+                if 100000 <= tid < 200000 and text("NpcName", tid):  # 1xxxxx = named characters, 18xxxx merchants
+                    x, y, z = struct.unpack_from("<3f", d, po + 0x20)
+                    pos = where(aa, bb, cc, x, y, z, dd if aa in (60, 61) else 0)
+                    if pos:
+                        NPCS.append({"t": "npc", "name": text("NpcName", tid), "nameId": tid, "entity": eid, "npc": nid,
+                                     "role": "merchant" if tid // 10000 == 18 else "service" if tid // 10000 == 16 else "npc",
+                                     **pos})
         for off in L.get("EVENT_PARAM_ST", []):
             if struct.unpack_from("<i", d, off + 0x0C)[0] != 4:  # Treasure
                 continue
@@ -250,7 +268,7 @@ def items(maps):
     for lot, (tier, aa, bb, cc, x, y, z) in best.items():
         b = lots[lot]
         flag = struct.unpack_from("<I", b, 0x80)[0]
-        names = []
+        names, ids = [], []
         for s in range(8):
             iid = struct.unpack_from("<i", b, 4 * s)[0]
             cat = struct.unpack_from("<i", b, 0x20 + 4 * s)[0]
@@ -259,6 +277,7 @@ def items(maps):
                 n = item_name(cat, iid)
                 if n:
                     names.append(n + (" x%d" % num if num > 1 else ""))
+                    ids.append([cat, iid])
         # follow-up rows (lot+1...) without own position belong to the same pickup
         nxt = lot + 1
         while nxt in lots and nxt not in best:
@@ -270,6 +289,7 @@ def items(maps):
                     n = item_name(cat, iid)
                     if n:
                         names.append(n)
+                        ids.append([cat, iid])
             nxt += 1
             if nxt - lot > 8:
                 break
@@ -279,7 +299,7 @@ def items(maps):
         cat = struct.unpack_from("<i", b, 0x20)[0]
         icon = item_icon(cat, struct.unpack_from("<i", b, 0)[0])
         out.append({"t": "item", "id": lot, "flag": flag, "name": ", ".join(names), "cat": cat, "icon": icon,
-                    **pos})
+                    "ids": ids, **pos})
     return out
 
 
@@ -334,7 +354,8 @@ def boss_stats(data):
 
     def stats(nid):
         r = npc[nid]
-        st = {"name": names.get(struct.unpack_from("<i", r, 0x08)[0])}  # NpcParam.nameId
+        tid = struct.unpack_from("<i", r, NPC_NAME)[0]
+        st = {"name": names.get(tid) if tid > 0 else None}
         if nid >= 100000000:  # human NPC (invader-like): stats come from equipment, HP/cut values are meaningless
             st["human"] = True
             return st
@@ -416,6 +437,16 @@ def main(OUT, lang):
             "items": items(maps)}
     boss_stats(data)
     data["dungeons"] = dungeons(data, maps, OUT)
+    # one marker per character and spot (low-detail tiles repeat the same placement)
+    seen, data["npcs"] = set(), []
+    for n in NPCS:
+        k = (n["nameId"], n["m"], round(n["x"] / 3), round(n["y"] / 3))
+        if k not in seen:
+            seen.add(k)
+            data["npcs"].append(n)
+    data["npcNames"] = {str(nid): text("NpcName", struct.unpack_from("<i", r, NPC_NAME)[0])  # live enemy tooltips
+                        for nid, r in NPC_ROWS.items() if 0 < struct.unpack_from("<i", r, NPC_NAME)[0] < 900000000
+                        and text("NpcName", struct.unpack_from("<i", r, NPC_NAME)[0])}
     # unnamed bosses: name after nearest grace
     for bo in data["bosses"]:
         if not bo["name"]:

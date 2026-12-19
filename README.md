@@ -17,14 +17,20 @@ It uses the game's own map, shows where you are, what you've already found and w
 - **Cave maps.** The game has no maps for caves, catacombs, tunnels, hero's graves and divine towers, so Eldenmuni draws one from the cave's own walkable area. When you walk in, it switches to the cave's floor plan. Your floor is bright, the floors below are darker and the ones above are see-through. On the world map, the entrance shows what's still inside (a living boss, how many items are left).
 - **Every Site of Grace, boss and item pickup** (about 2,400 of them), marked as done or still open. This comes straight from the game's flags, so it's always your real progress.
 - **Three views**, switched with `V`: everything, only what's still open, or only what you've done. Undiscovered graces are greyed out, living bosses glow red, items still lying around sparkle.
+- **Item filter.** Pick one kind of item, like Golden Seeds, Sacred Tears, Smithing Stones, Bell Bearings, Spirit Ashes or map fragments, and the map shows only those, with how many are still out there.
 - **Next open grace, boss and item** with direction and distance, plus a list of what's still open within 1 km.
+- **Journal**: every boss sorted by region in the order you'd usually get there, with a rough level and the runes it drops. Every cave, catacomb and tunnel with its boss and how many items you've picked up, like "Tombsward Cave 2 / 6". Click a line and the map jumps there.
+- **Merchants and NPCs**: every merchant (Kalé, the nomadic ones, the twin maiden husks and so on) on the map, and the spots where each character can show up during their quest.
+- **Enemies around you** as small red dots, with a health ring once you've hit them. Handy in caves.
+- **Explored ground.** Eldenmuni remembers where each of your characters has walked, across sessions. Turn on "Explored" and everything you haven't been to yet gets darker.
 - **Boss info** as soon as you're standing at a living boss: its HP live, runes, a level you should roughly be, how much damage it takes from each damage type, which status effects work, its phases and a short tactic. When it dies you get a little banner.
-- **Your character**: level, runes, how many you need for the next level, HP/FP/stamina, flasks, attributes and equipment with the game's icons.
+- **Your character**: level, runes, how many levels the runes you carry would buy and how many you still need for the next one, HP/FP/stamina, flasks, attributes and equipment with the game's icons.
 - **Your inventory** with search and categories.
 - **Lost runes**: after you die, the bloodstain shows up on the map with the amount and how far away it is. It goes away once you pick the runes up.
 - **Co-op**: if you play with someone (Seamless Coop for example), they show up on the map with name, level, HP, distance and a trail, and you get a tab with their stats and gear. If you play alone, none of that shows.
 - **This session**: how long you've been playing, deaths, runes earned and dropped, and which bosses, items and graces you got since you opened the window.
 - Your own notes on the map (right-click), trails, follow mode and a search.
+- **Phone or tablet**: click "Phone" at the top of the side panel and turn it on. You get an address you can open on any phone or tablet in the same Wi-Fi. It's off by default. While it's on, anyone in your network can look at the map, but nobody can change anything. Windows asks once whether Python may use the network; allow it for private networks.
 
 ## First start
 
@@ -48,6 +54,7 @@ Close the window and Eldenmuni shuts itself down after a few minutes.
 | `V` | All / Open / Done |
 | Right-click the map | Add a note, right-click it again to delete it |
 | Click a marker | Details |
+| Phone / tablet | Drag with one finger, pinch to zoom, tap for details |
 
 ## What you need
 

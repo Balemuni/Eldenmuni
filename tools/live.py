@@ -261,8 +261,10 @@ class Live:
                     break
         return out
 
-    def bosses(self, sets, wanted):
-        """Loaded boss characters: {entity: {npc, hp, max, local xyz}} for entity ids in `wanted`."""
+    def bosses(self, sets, wanted, near=0):
+        """Loaded boss characters: {entity: {npc, hp, max, local xyz}} for entity ids in `wanted`.
+        With near > 0 every other living non-player character within `near` metres is added too,
+        keyed by its ChrIns address (entity ids are 0 for most common enemies)."""
         p = self.p
         wcm = p.ptr(self.ptrs["WorldChrMan"])
         main = p.ptr(wcm + WCM_MAIN_PLAYER) if wcm else None
@@ -273,21 +275,31 @@ class Live:
         if not local or not mphys:
             return {}
         lx, ly, lz = struct.unpack("<3f", local)
+        cap = p.u32(wcm + WCM_PLAYER_SET_CAP) or 0
+        arr = p.ptr(wcm + WCM_PLAYER_SET)
+        players = {main} | ({p.ptr(arr + i * 0x10) for i in range(min(cap, 8))} if arr else set())
         out = {}
         for cap, arr in sets:
             raw = p.read(arr, min(cap, 3000) * 0x10) or b""
             for i in range(len(raw) // 0x10):
                 c = struct.unpack_from("<Q", raw, i * 0x10)[0]
-                if c < 0x10000:
+                if c < 0x10000 or c in players:
                     continue
                 eid = p.u32(c + CHR_ENTITY)
-                if eid not in wanted or eid in out:
+                boss = eid in wanted
+                if (not boss and not near) or (eid in out if boss else c in out):
                     continue
-                hp, phys = self._hp(c), self._phys(c)[0]
-                if not hp or not phys or hp[1] <= 0:
+                phys = self._phys(c)[0]  # position first: most characters are out of range, skip their HP reads
+                if not phys:
                     continue
-                out[eid] = {"npc": p.i32(c + CHR_NPCPARAM), "hp": hp[0], "max": hp[1],
-                            "local": [lx + phys[0] - mphys[0], ly + phys[1] - mphys[1], lz + phys[2] - mphys[2]]}
+                dx, dy, dz = phys[0] - mphys[0], phys[1] - mphys[1], phys[2] - mphys[2]
+                if not boss and dx * dx + dy * dy + dz * dz > near * near:
+                    continue
+                hp = self._hp(c)
+                if not hp or hp[1] <= (0 if boss else 1) or (not boss and hp[0] <= 0):
+                    continue
+                out[eid if boss else c] = {"npc": p.i32(c + CHR_NPCPARAM), "hp": hp[0], "max": hp[1], "boss": boss,
+                                           "local": [lx + dx, ly + dy, lz + dz]}
         return out
 
     def inventory(self):

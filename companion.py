@@ -2,7 +2,7 @@
 
 Reads the game read-only (files + process memory). Serves http://127.0.0.1:47811 and opens an app window.
 """
-import json, math, os, subprocess, sys, threading, time
+import json, math, os, socket, subprocess, sys, threading, time
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from urllib.parse import urlparse
 
@@ -61,6 +61,9 @@ def prepare():
     poll()
 
 
+ENEMY_RANGE = 160  # metres: about what the game keeps active around you
+
+
 def poll():
     lv = L.Live()
     global DT
@@ -100,13 +103,15 @@ def poll():
                 if now - last_sets > 10 or not sets:
                     sets, last_sets = lv.chr_sets(), now
                 aa, bb, cc, _ = pl["map"]
-                live_b = []
-                for eid, b in lv.bosses(sets, boss_ids).items():
+                live_b, foes = [], []
+                for eid, b in lv.bosses(sets, boss_ids, ENEMY_RANGE).items():
                     x, y, z = b["local"]
                     pos = BD.where(aa, bb, cc, x, y, z) if all(map(math.isfinite, (x, y, z))) else None
-                    if pos:
+                    if pos and b["boss"]:
                         live_b.append({"id": eid, "npc": b["npc"], "hp": b["hp"], "max": b["max"], **pos})
-                upd["bossesLive"] = live_b
+                    elif pos:
+                        foes.append({"npc": b["npc"], "hp": b["hp"], "max": b["max"], **pos})
+                upd["bossesLive"], upd["enemies"] = live_b, foes
                 last_boss = now
             if players is not None:
                 upd["deaths"] = dt.update(players, runes, now, upd.get("stats", {}).get("name") if upd.get("stats") else None)
@@ -195,6 +200,13 @@ class H(SimpleHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
+        if self.server is not MAIN_SRV[0]:  # phone/tablet over the network: look, never change anything
+            self.send_response(403)
+            self.end_headers()
+            return
+        if urlparse(self.path).path == "/api/lan":
+            n = min(int(self.headers.get("Content-Length") or 0), 10)
+            return self.send_json(set_lan(self.rfile.read(n) == b"1"))
         if urlparse(self.path).path == "/api/stain-clear" and DT:  # "x" on the lost-runes card
             with lock:
                 DT.clear_stain()
@@ -240,6 +252,52 @@ class H(SimpleHTTPRequestHandler):
         if path == "/api/levels":
             return self.send_json(TILES.info())
         return super().do_GET()
+
+
+# ---- phone / tablet: opt-in second listener on the local network (only GETs, see do_POST)
+MAIN_SRV = [None]
+LAN = {"srv": None, "on": False, "url": None, "error": None}
+SETTINGS = os.path.join(ROOT, "cache", "settings.json")
+
+
+def lan_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))  # UDP connect sends nothing: it only picks the outgoing interface
+        return s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
+def set_lan(on, save=True):
+    if LAN["srv"] and not on:
+        LAN["srv"].shutdown()
+        LAN["srv"].server_close()
+        LAN["srv"] = None
+    LAN.update(on=False, url=None, error=None)
+    if on:
+        ip = lan_ip()
+        try:
+            if not ip:
+                raise OSError("this PC has no network connection")
+            if not LAN["srv"]:
+                LAN["srv"] = Server(("0.0.0.0", PORT + 2), H)
+                threading.Thread(target=LAN["srv"].serve_forever, daemon=True).start()
+            LAN.update(on=True, url="http://%s:%d/" % (ip, PORT + 2))
+        except OSError as e:
+            LAN["error"] = "Could not open the network port %d: %s" % (PORT + 2, e.strerror or e)
+    if save:
+        try:
+            os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
+            json.dump({"lan": LAN["on"]}, open(SETTINGS, "w"))
+        except OSError:
+            pass
+    info = {k: LAN[k] for k in ("on", "url", "error")}
+    with lock:
+        state["lan"] = info
+    return info
 
 
 def open_window():
@@ -301,6 +359,12 @@ def main():
         if "--no-window" not in sys.argv:
             open_window()
         return
+    MAIN_SRV[0] = srv
+    try:
+        lan = json.load(open(SETTINGS)).get("lan")
+    except (OSError, ValueError):
+        lan = False
+    set_lan(bool(lan), save=False)
     threading.Thread(target=prepare, daemon=True).start()
     if "--no-window" not in sys.argv:
         threading.Thread(target=watchdog, args=(srv,), daemon=True).start()
